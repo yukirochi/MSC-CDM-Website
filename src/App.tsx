@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import {
   ChevronDown,
   Menu as MenuIcon,
@@ -21,7 +21,6 @@ const navigationGroups = [
     label: "Registration",
     items: ["Join the Community", "Membership Guidelines"],
   },
-  { label: "News", items: ["Latest News", "Announcements"] },
   { label: "Events", items: ["Upcoming Events", "Event Calendar"] },
   { label: "Projects", items: ["Community Projects", "Upload Project"] },
   {
@@ -36,7 +35,7 @@ const navigationGroups = [
   },
 ]
 type NavigationPage = (typeof navigationGroups)[number]["items"][number]
-type AppPage = "Home" | NavigationPage
+type AppPage = "Home" | "Login" | NavigationPage
 
 export function MenubarDemo({
   onNavigate,
@@ -46,16 +45,28 @@ export function MenubarDemo({
   return (
     <Menubar className="w-auto max-w-full lg:mr-16">
       {navigationGroups.map((group) => (
-        <MenubarMenu key={group.label}>
-          <MenubarTrigger>{group.label}</MenubarTrigger>
-          <MenubarContent>
-            {group.items.map((item) => (
-              <MenubarItem key={item} onSelect={() => onNavigate(item)}>
-                {item}
-              </MenubarItem>
-            ))}
-          </MenubarContent>
-        </MenubarMenu>
+        <Fragment key={group.label}>
+          {group.label === "More" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onNavigate("Login")}
+            >
+              Login
+            </Button>
+          )}
+          <MenubarMenu>
+            <MenubarTrigger>{group.label}</MenubarTrigger>
+            <MenubarContent>
+              {group.items.map((item) => (
+                <MenubarItem key={item} onSelect={() => onNavigate(item)}>
+                  {item}
+                </MenubarItem>
+              ))}
+            </MenubarContent>
+          </MenubarMenu>
+        </Fragment>
       ))}
     </Menubar>
   )
@@ -67,7 +78,7 @@ function App() {
   const [page, setPage] = useState<AppPage>("Home")
 
   return (
-    <div className="min-h-screen p-4 sm:p-6">
+    <div className="min-h-screen bg-white p-4 sm:p-6">
       <header className="flex w-full items-center justify-between gap-2 lg:pl-16">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <a
@@ -133,6 +144,19 @@ function App() {
 
                 return (
                   <div key={label}>
+                    {label === "More" && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="h-auto w-full justify-start rounded-lg px-3 py-3 text-left"
+                        onClick={() => {
+                          setPage("Login")
+                          setMenuOpen(false)
+                        }}
+                      >
+                        Login
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"

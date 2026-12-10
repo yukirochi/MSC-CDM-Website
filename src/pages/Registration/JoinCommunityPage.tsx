@@ -343,9 +343,12 @@ function JoinCommunityPage() {
   const privacyNoticeApproved =
     import.meta.env.VITE_PRIVACY_NOTICE_APPROVED !== "false"
   const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY
+  const supabaseRegistrationEnabled =
+    import.meta.env.VITE_SUPABASE_REGISTRATION_ENABLED === "true"
   const registrationOpen =
     import.meta.env.VITE_REGISTRATION_ENABLED !== "false" &&
     privacyNoticeApproved &&
+    supabaseRegistrationEnabled &&
     Boolean(turnstileSiteKey)
 
   function moveToStep(step: number) {
@@ -383,6 +386,17 @@ function JoinCommunityPage() {
         HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
       >("input, select, textarea")
     )
+    if (step === applicationSteps.length - 1) {
+      const password = activeStep.querySelector<HTMLInputElement>(
+        'input[name="accountPassword"]'
+      )
+      const confirmPassword = activeStep.querySelector<HTMLInputElement>(
+        'input[name="confirmPassword"]'
+      )
+      confirmPassword?.setCustomValidity(
+        password?.value === confirmPassword.value ? "" : "Passwords must match."
+      )
+    }
     const invalidControl = controls.find((control) => !control.checkValidity())
     return invalidControl ?? null
   }
@@ -424,6 +438,37 @@ function JoinCommunityPage() {
     }
     if (typeof result !== "object" || result === null || Array.isArray(result)) {
       throw new Error("The submission service returned an invalid response.")
+    }
+    return result as Record<string, unknown>
+  }
+
+  async function postMemberRegistrationRequest(
+    payload: Record<string, unknown>,
+    permit: string
+  ): Promise<Record<string, unknown>> {
+    const response = await fetch("/api/member-registration", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, permit }),
+    })
+    let result: unknown
+    try {
+      result = await response.json()
+    } catch {
+      throw new Error("The member service returned an unreadable response.")
+    }
+    if (!response.ok) {
+      const message =
+        typeof result === "object" &&
+        result !== null &&
+        "error" in result &&
+        typeof result.error === "string"
+          ? result.error
+          : `Account registration failed (HTTP ${response.status}).`
+      throw new Error(message)
+    }
+    if (typeof result !== "object" || result === null || Array.isArray(result)) {
+      throw new Error("The member service returned an invalid response.")
     }
     return result as Record<string, unknown>
   }
@@ -517,6 +562,7 @@ function JoinCommunityPage() {
     setIsSubmitting(true)
     const uploadedFileIds: string[] = []
     let submissionFolderId = ""
+    let supabaseUserId = ""
     let permit = ""
     try {
       const verification = await postRegistrationRequest({
@@ -554,10 +600,26 @@ function JoinCommunityPage() {
         fileIds[kind] = fileId
       }
 
-      setUploadStatus("Saving your application...")
       const textValue = (name: string) => formData.get(name)?.toString() ?? ""
       const listValue = (name: string) =>
         formData.getAll(name).map((value) => value.toString())
+      setUploadStatus("Creating your Supabase account...")
+      const memberResult = await postMemberRegistrationRequest(
+        {
+          action: "create",
+          full_name: textValue("fullName"),
+          email: textValue("personalEmail"),
+          student_id: textValue("studentId"),
+          password: textValue("accountPassword"),
+        },
+        permit
+      )
+      if (typeof memberResult.userId !== "string") {
+        throw new Error("The member service did not return an account ID.")
+      }
+      supabaseUserId = memberResult.userId
+
+      setUploadStatus("Saving your application...")
       const result = await postRegistrationRequest({
         action: "submit",
         fullName: textValue("fullName"),
@@ -608,8 +670,18 @@ function JoinCommunityPage() {
         )
       }
     } catch (error) {
-      const message =
+      let message =
         error instanceof Error ? error.message : "The application could not be submitted."
+      if (supabaseUserId) {
+        try {
+          await postMemberRegistrationRequest(
+            { action: "rollback", userId: supabaseUserId },
+            permit
+          )
+        } catch {
+          message = `${message} The temporary Supabase account could not be removed; contact the site administrator.`
+        }
+      }
       setSubmissionError(message)
       setUploadStatus("")
       if (uploadedFileIds.length > 0 || submissionFolderId) {
@@ -1293,6 +1365,38 @@ function JoinCommunityPage() {
                 required
               />
             </Field>
+            <Field
+              id="accountPassword"
+              label="Create account password"
+              required
+              hint="At least 8 characters. Supabase Auth manages this password; it is not added to the spreadsheet or member profile."
+            >
+              <Input
+                id="accountPassword"
+                name="accountPassword"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={72}
+                required
+              />
+            </Field>
+            <Field
+              id="confirmPassword"
+              label="Confirm password"
+              required
+              className="sm:col-span-2"
+            >
+              <Input
+                id="confirmPassword"
+                name="confirmPassword"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={72}
+                required
+              />
+            </Field>
           </SectionCard>
           {registrationOpen && turnstileSiteKey && (
             <div className="sm:col-span-2">
@@ -1335,7 +1439,7 @@ function JoinCommunityPage() {
           <p className="mt-3 text-sm text-muted-foreground">
             {registrationOpen
               ? "Your application and documents will be sent to the restricted registration records."
-              : "Nothing entered here is sent or saved. The form will be enabled after registration, notice approval, and security settings are configured."}
+              : "Nothing entered here is sent or saved. The form will be enabled after registration, privacy approval, Supabase, and security settings are configured."}
           </p>
           </div>
         </form>

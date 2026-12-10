@@ -11,11 +11,7 @@ import logo from "@/assets/logo/a373d43f-61d3-4ecb-b6ae-4bef2e3d252f-removebg-pr
 import { fetchTeamMembers, type TeamMember } from "@/lib/team-sheet"
 import { PageShell, SectionTitle } from "@/pages/PageShell"
 
-const photoGradients = [
-  "from-blue-500/40 via-blue-400/20 to-transparent",
-  "from-red-500/40 via-red-400/20 to-transparent",
-  "from-green-500/40 via-green-400/20 to-transparent",
-]
+const photoGradient = "from-sky-500/40 via-orange-400/20 to-transparent"
 
 function OurTeamPage() {
   const [team, setTeam] = useState<TeamMember[]>([])
@@ -95,17 +91,7 @@ function OurTeamPage() {
           role="list"
           className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
-          <Card
-            role="listitem"
-            className="flex items-center justify-center self-stretch overflow-hidden border-border/70 bg-muted/20 p-6 shadow-sm"
-          >
-            <img
-              src={logo}
-              alt="Microsoft Student Community CDM logo"
-              className="w-2/3 max-w-56 object-contain"
-            />
-          </Card>
-          {team.map((member, index) => (
+          {team.map((member) => (
             <Card
               key={member.name}
               role="listitem"
@@ -131,7 +117,7 @@ function OurTeamPage() {
                 {member.imageUrl && (
                   <div
                     aria-hidden="true"
-                    className={`pointer-events-none absolute inset-x-0 bottom-0 h-3/5 bg-gradient-to-t ${photoGradients[index % photoGradients.length]}`}
+                    className={`pointer-events-none absolute inset-x-0 bottom-0 h-3/5 bg-gradient-to-t ${photoGradient}`}
                   />
                 )}
               </div>

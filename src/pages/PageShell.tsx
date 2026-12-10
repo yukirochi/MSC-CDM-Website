@@ -1,13 +1,11 @@
 import type { ReactNode } from "react"
 import { Check, type LucideIcon } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
 
 function PageShell({
-  eyebrow,
   title,
   description,
   icon: Icon,
-  bannerTheme = "dark",
+  bannerTheme = "brand-light",
   bannerLogo,
   children,
 }: {
@@ -33,25 +31,16 @@ function PageShell({
         <div
           aria-hidden="true"
           className={`absolute -right-12 -top-32 size-80 rounded-full blur-3xl ${
-            isBrandLight ? "bg-blue-300/35" : "bg-blue-500/25"
+            isBrandLight ? "bg-sky-300/35" : "bg-sky-500/25"
           }`}
         />
         {isBrandLight && (
           <div
             aria-hidden="true"
-            className="absolute -bottom-40 -left-16 size-72 rounded-full bg-green-300/30 blur-3xl"
+            className="absolute -bottom-40 -left-16 size-72 rounded-full bg-orange-300/30 blur-3xl"
           />
         )}
         <div className="relative max-w-3xl">
-          <Badge
-            className={`mb-4 ${
-              isBrandLight
-                ? "border-slate-900/10 bg-white/70 text-blue-900 hover:bg-white/70"
-                : "border-white/15 bg-white/10 text-blue-100 hover:bg-white/10"
-            }`}
-          >
-            {eyebrow} · Microsoft Student Community CDM
-          </Badge>
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl lg:text-5xl">
             {title}
           </h1>

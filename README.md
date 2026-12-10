@@ -80,19 +80,45 @@ Set these Vercel environment variables for the API:
 | `REGISTRATION_ENABLED` | Defaults to enabled; set to `false` to suspend submissions |
 | `REGISTRATION_PRIVACY_NOTICE_APPROVED` | Defaults to enabled; set to `false` to suspend submissions |
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile secret key |
+| `SUPABASE_URL` | Supabase project URL; server-side API configuration |
+| `SUPABASE_ANON_KEY` | Supabase anon/publishable key used by the server for Auth signup |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service-role secret; server-side only, never prefix with `VITE_` |
+| `SUPABASE_PRIVACY_NOTICE_APPROVED` | Must be `true` only after the updated notice is approved |
 
 Generate `REGISTRATION_TOKEN_SECRET` locally with
 `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
 Create a Cloudflare Turnstile widget for the production hostname and use its
 site key and secret key in the variables above.
 
+Supabase Auth handles password hashing. The member API never stores the
+password in Google Sheets or the `users.members` profile table. The profile
+table should use `id` as the matching Supabase Auth user UUID and contain
+`full_name`, `email`, and `student_id`; remove its `password` column or make
+it nullable and unused. Give the server role access to the `users` schema and
+expose that schema to the Supabase Data API. The profile table's `created_at`
+should have a database default.
+
+The final application step asks for a password and confirmation; the
+confirmation must match. The client creates the Supabase Auth account and
+profile first, then submits the application to Sheets. If the Sheets request
+fails, it attempts to roll back the temporary Supabase account. These two
+services cannot provide a fully atomic transaction, so check both records if
+the app reports a rollback failure.
+
+Do not set `VITE_SUPABASE_REGISTRATION_ENABLED=true` or
+`SUPABASE_PRIVACY_NOTICE_APPROVED=true` until the published privacy notice and
+consent language have been updated to explain Supabase Auth and profile data
+storage and approved for use. The form remains disabled unless the public
+`VITE_SUPABASE_REGISTRATION_ENABLED` value is exactly `true`.
+
 If the Google OAuth consent screen is External and remains in Testing status,
 Google may expire refresh tokens after seven days. For a persistent deployment,
 publish the consent screen and complete any verification Google requires for
 the Drive and Sheets scopes.
 
-The form is enabled by default when `VITE_TURNSTILE_SITE_KEY` is configured.
-Set `VITE_REGISTRATION_ENABLED=false` or
+The form is enabled when `VITE_TURNSTILE_SITE_KEY` and
+`VITE_SUPABASE_REGISTRATION_ENABLED=true` are configured. Set
+`VITE_REGISTRATION_ENABLED=false` or
 `VITE_PRIVACY_NOTICE_APPROVED=false` to suspend it. The attached notice is
 served from `public/data-privacy-consent-notice.pdf`. These `VITE_` values are
 public; never put credentials in them. The browser uploads documents in 1 MB
@@ -113,7 +139,8 @@ Do not enable submissions until the privacy notice and consent language are
 approved, the production origin and credentials are configured, and the
 Turnstile widget is configured. Ensure the approved notice explains
 the collection and handling of applicant information, Google Drive/Sheets
-storage, and the Cloudflare Turnstile check.
+storage, Supabase Auth account/password processing, the member profile table,
+and the Cloudflare Turnstile check.
 
 The registration page links to the supplied privacy notice PDF.
 

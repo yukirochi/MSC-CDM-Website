@@ -58,7 +58,7 @@ const registrationHeaders = [
 
 type UploadKind = "cv" | "ovrf" | "letter"
 
-class RequestError extends Error {
+export class RequestError extends Error {
   readonly status: number
 
   constructor(
@@ -123,7 +123,7 @@ function requireRegistrationEnabled() {
 }
 
 function requireSameOrigin(
-  request: VercelRequest,
+  request: IncomingMessage,
   allowedOrigin: string
 ): string {
   const requestOrigin = request.headers.origin
@@ -231,6 +231,25 @@ function requirePermit(
   ) {
     throw new RequestError("The bot check expired. Please try again.", 400)
   }
+}
+
+export function authorizeMemberRegistration(
+  request: IncomingMessage,
+  body: Record<string, unknown>
+) {
+  requireRegistrationEnabled()
+
+  const allowedOrigin = process.env.REGISTRATION_ALLOWED_ORIGIN
+  const permitSecret = process.env.REGISTRATION_TOKEN_SECRET
+  if (!allowedOrigin || !permitSecret || permitSecret.length < 32) {
+    throw new RequestError(
+      "Registration is not configured. Contact the site administrator.",
+      503
+    )
+  }
+
+  const origin = requireSameOrigin(request, allowedOrigin)
+  requirePermit(body, permitSecret, origin)
 }
 
 function getRequestBody(request: VercelRequest): Record<string, unknown> {

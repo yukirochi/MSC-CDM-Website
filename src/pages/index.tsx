@@ -3,6 +3,7 @@ import NewsPage from "@/pages/News"
 import EventsPage from "@/pages/Events"
 import ProjectsPage from "@/pages/Projects"
 import MorePages from "@/pages/More"
+import AuthPage from "@/pages/AuthPage"
 
 function PagesRouter({
   page,
@@ -11,6 +12,7 @@ function PagesRouter({
   page: string
   onJoinClick: () => void
 }) {
+  if (page === "Login") return <AuthPage />
   if (page === "Join the Community" || page === "Membership Guidelines") {
     return <RegistrationPage page={page} onJoinClick={onJoinClick} />
   }
