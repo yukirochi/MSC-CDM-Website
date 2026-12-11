@@ -233,6 +233,16 @@ function requirePermit(
   }
 }
 
+function getSafeErrorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return "Unknown error"
+
+  return error.message
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted URL]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted email]")
+    .replace(/\b(?:Bearer\s+)?[A-Za-z0-9._~+/-]{32,}={0,2}\b/g, "[redacted]")
+    .slice(0, 300)
+}
+
 export function authorizeMemberRegistration(
   request: IncomingMessage,
   body: Record<string, unknown>
@@ -1006,6 +1016,9 @@ export default async function handler(
   request: VercelRequest,
   response: VercelResponse
 ) {
+  const requestId = randomUUID()
+  let action = "parse-request"
+  response.setHeader("X-Request-Id", requestId)
   response.setHeader("Cache-Control", "no-store")
   if (request.method !== "POST") {
     response.setHeader("Allow", "POST")
@@ -1018,6 +1031,18 @@ export default async function handler(
     const config = getConfiguration()
     const origin = requireSameOrigin(request, config.allowedOrigin)
     const body = getRequestBody(request)
+    const knownActions = [
+      "verify-human",
+      "create-submission-folder",
+      "start-upload",
+      "upload-chunk",
+      "submit",
+      "cleanup",
+    ]
+    action =
+      typeof body.action === "string" && knownActions.includes(body.action)
+        ? body.action
+        : "unknown"
 
     let result: unknown
     switch (body.action) {
@@ -1050,14 +1075,18 @@ export default async function handler(
 
     response.status(200).json(result)
   } catch (error) {
+    const status = error instanceof RequestError ? error.status : 500
+    console.error("Registration request failed.", {
+      requestId,
+      action,
+      status,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      errorMessage: getSafeErrorMessage(error),
+    })
     if (error instanceof RequestError) {
       response.status(error.status).json({ error: error.message })
       return
     }
-    console.error(
-      "Registration API failed unexpectedly.",
-      error instanceof Error ? error.name : "UnknownError"
-    )
     response.status(500).json({
       error: "The registration could not be completed. Please try again later.",
     })
