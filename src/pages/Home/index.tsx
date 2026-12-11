@@ -1,14 +1,37 @@
+import { useState } from "react"
 import { ArrowRight, ExternalLink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import CarouselGallery from "@/pages/Home/CarouselGallery"
+import EventPosts from "@/pages/Home/EventPosts"
+import SliderManagerDialog from "@/pages/SliderManagerDialog"
 
 const facebookPageUrl =
   "https://www.facebook.com/profile.php?id=61594426612456"
 
-function HomePage({ onJoinClick }: { onJoinClick: () => void }) {
+function HomePage({
+  onJoinClick,
+  isAdmin,
+}: {
+  onJoinClick: () => void
+  isAdmin: boolean
+}) {
+  const [isSliderManagerOpen, setIsSliderManagerOpen] = useState(false)
+  const [sliderRefreshKey, setSliderRefreshKey] = useState(0)
+
   return (
     <main className="mx-auto mt-10 w-full max-w-7xl px-2 pb-12 sm:px-0">
-      <CarouselGallery />
+      <CarouselGallery
+        key={sliderRefreshKey}
+        isAdmin={isAdmin}
+        onManageClick={() => setIsSliderManagerOpen(true)}
+      />
+      {isAdmin && isSliderManagerOpen && (
+        <SliderManagerDialog
+          open={isSliderManagerOpen}
+          onOpenChange={setIsSliderManagerOpen}
+          onPublished={() => setSliderRefreshKey((current) => current + 1)}
+        />
+      )}
 
       <section aria-labelledby="community-feed-title" className="mt-12">
         <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -38,6 +61,7 @@ function HomePage({ onJoinClick }: { onJoinClick: () => void }) {
           </div>
         </div>
       </section>
+      <EventPosts isAdmin={isAdmin} />
     </main>
   )
 }

@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react"
 import { LockKeyhole, UsersRound } from "lucide-react"
-import { Turnstile } from "@marsidev/react-turnstile"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -334,8 +333,6 @@ function JoinCommunityPage() {
   const [submissionError, setSubmissionError] = useState("")
   const [submissionSuccess, setSubmissionSuccess] = useState(false)
   const [uploadStatus, setUploadStatus] = useState("")
-  const [turnstileToken, setTurnstileToken] = useState("")
-  const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const [fileErrors, setFileErrors] = useState<Partial<Record<UploadKey, string>>>(
     {}
   )
@@ -343,7 +340,6 @@ function JoinCommunityPage() {
   const progressRef = useRef<HTMLDivElement | null>(null)
   const privacyNoticeApproved =
     import.meta.env.VITE_PRIVACY_NOTICE_APPROVED !== "false"
-  const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY
   const supabaseRegistrationEnabled =
     import.meta.env.VITE_SUPABASE_REGISTRATION_ENABLED === "true"
   const supabaseBrowserConfigured = Boolean(
@@ -354,8 +350,7 @@ function JoinCommunityPage() {
     import.meta.env.VITE_REGISTRATION_ENABLED !== "false" &&
     privacyNoticeApproved &&
     supabaseRegistrationEnabled &&
-    supabaseBrowserConfigured &&
-    Boolean(turnstileSiteKey)
+    supabaseBrowserConfigured
 
   function moveToStep(step: number) {
     setCurrentStep(step)
@@ -484,7 +479,7 @@ function JoinCommunityPage() {
     kind: UploadKey,
     userId: string,
     submissionId: string,
-    memberPermit: string,
+    applicationPermit: string,
     permit: string,
     onPathCreated: (path: string) => void
   ): Promise<string> {
@@ -497,7 +492,7 @@ function JoinCommunityPage() {
       action: "create-upload-url",
       userId,
       submissionId,
-      memberPermit,
+      applicationPermit,
       kind,
       name: file.name,
       mimeType,
@@ -528,10 +523,6 @@ function JoinCommunityPage() {
     if (!registrationOpen || isSubmitting) return
     setSubmissionError("")
     setSubmissionSuccess(false)
-    if (!turnstileToken) {
-      setSubmissionError("Complete the security check before submitting.")
-      return
-    }
 
     const form = event.currentTarget
     const formData = new FormData(form)
@@ -548,17 +539,16 @@ function JoinCommunityPage() {
     const storagePaths: Partial<Record<UploadKey, string>> = {}
     const submissionId = crypto.randomUUID()
     let supabaseUserId = ""
-    let memberPermit = ""
+    let applicationPermit = ""
     let permit = ""
     try {
-      const verification = await postRegistrationRequest({
-        action: "verify-human",
-        captchaToken: turnstileToken,
+      const registrationSession = await postRegistrationRequest({
+        action: "create-permit",
       })
-      if (typeof verification.permit !== "string") {
-        throw new Error("The security check could not be verified.")
+      if (typeof registrationSession.permit !== "string") {
+        throw new Error("Could not start the registration session.")
       }
-      permit = verification.permit
+      permit = registrationSession.permit
 
       const fileEntries: Array<[UploadKey, FormDataEntryValue | null]> = [
         ["cv", formData.get("cv")],
@@ -575,10 +565,10 @@ function JoinCommunityPage() {
       const textValue = (name: string) => formData.get(name)?.toString() ?? ""
       const listValue = (name: string) =>
         formData.getAll(name).map((value) => value.toString())
-      setUploadStatus("Creating your Supabase account...")
-      const memberResult = await postMemberRegistrationRequest(
+      setUploadStatus("Creating your applicant sign-in...")
+      const applicantResult = await postMemberRegistrationRequest(
         {
-          action: "create",
+          action: "create-applicant-account",
           full_name: textValue("fullName"),
           email: textValue("personalEmail"),
           student_id: textValue("studentId"),
@@ -588,13 +578,13 @@ function JoinCommunityPage() {
         permit
       )
       if (
-        typeof memberResult.userId !== "string" ||
-        typeof memberResult.memberPermit !== "string"
+        typeof applicantResult.userId !== "string" ||
+        typeof applicantResult.applicationPermit !== "string"
       ) {
-        throw new Error("The member service did not return an account ID.")
+        throw new Error("The member service did not return an applicant account.")
       }
-      supabaseUserId = memberResult.userId
-      memberPermit = memberResult.memberPermit
+      supabaseUserId = applicantResult.userId
+      applicationPermit = applicantResult.applicationPermit
 
       for (const [kind, file] of files) {
         setUploadStatus(`Uploading ${file.name} to private storage...`)
@@ -603,7 +593,7 @@ function JoinCommunityPage() {
           kind,
           supabaseUserId,
           submissionId,
-          memberPermit,
+          applicationPermit,
           permit,
           (path) => {
             storagePaths[kind] = path
@@ -653,15 +643,9 @@ function JoinCommunityPage() {
 
       setUploadStatus("Saving your application to Supabase...")
       await postMemberRegistrationRequest(
-        { action: "submit-application", memberPermit, ...applicationData },
+        { action: "submit-application", applicationPermit, ...applicationData },
         permit
       )
-
-      setUploadStatus("Saving your application to the spreadsheet...")
-      const result = await postRegistrationRequest({
-        action: "submit",
-        ...applicationData,
-      }, permit)
 
       setSubmissionSuccess(true)
       setUploadStatus("")
@@ -671,11 +655,6 @@ function JoinCommunityPage() {
       setStudentId("")
       setFileErrors({})
       moveToStep(0)
-      if (typeof result.submissionId !== "string") {
-        setSubmissionError(
-          "Your application was saved, but its confirmation could not be displayed."
-        )
-      }
     } catch (error) {
       let message =
         error instanceof Error ? error.message : "The application could not be submitted."
@@ -686,7 +665,7 @@ function JoinCommunityPage() {
               action: "rollback",
               userId: supabaseUserId,
               submissionId,
-              memberPermit,
+              applicationPermit,
               files: storagePaths,
             },
             permit
@@ -699,8 +678,6 @@ function JoinCommunityPage() {
       setUploadStatus("")
     } finally {
       setIsSubmitting(false)
-      setTurnstileToken("")
-      setTurnstileWidgetKey((current) => current + 1)
     }
   }
 
@@ -810,7 +787,8 @@ function JoinCommunityPage() {
           )}
           {submissionSuccess && (
             <p role="status" className="rounded-md border border-green-300 bg-green-50 p-3 text-sm text-green-900">
-              Your application was submitted successfully.
+              Your application was submitted and is awaiting admin review. Your
+              member profile will be created if it is approved.
             </p>
           )}
           {uploadStatus && (
@@ -1366,7 +1344,7 @@ function JoinCommunityPage() {
               id="accountPassword"
               label="Create account password"
               required
-              hint="At least 8 characters. Supabase Auth manages this password; it is not added to the spreadsheet or member profile."
+              hint="At least 8 characters. Supabase Auth securely manages this password; your member profile is created only after approval."
             >
               <Input
                 id="accountPassword"
@@ -1395,48 +1373,21 @@ function JoinCommunityPage() {
               />
             </Field>
           </SectionCard>
-          {registrationOpen && turnstileSiteKey && (
-            <div className="sm:col-span-2">
-              <p className="mb-2 text-sm text-muted-foreground">
-                Complete the security check before submitting.
-              </p>
-              <Turnstile
-                key={turnstileWidgetKey}
-                siteKey={turnstileSiteKey}
-                options={{ action: "registration" }}
-                onSuccess={(token) => {
-                  setTurnstileToken(token)
-                  setSubmissionError("")
-                }}
-                onExpire={() => setTurnstileToken("")}
-                onError={() => {
-                  setTurnstileToken("")
-                  setSubmissionError("The security check could not load. Try again.")
-                }}
-              />
-            </div>
-          )}
           <StepNavigation
             step={7}
             totalSteps={applicationSteps.length}
             onBack={() => moveToStep(6)}
             onContinue={continueToNextStep}
-            submitDisabled={
-              !registrationOpen || isSubmitting || !turnstileToken
-            }
+            submitDisabled={!registrationOpen || isSubmitting}
             submitting={isSubmitting}
             submitLabel={
-              !registrationOpen
-                ? "Submissions are not open yet"
-                : turnstileToken
-                  ? "Submit application"
-                  : "Complete security check"
+              !registrationOpen ? "Submissions are not open yet" : "Submit application"
             }
           />
           <p className="mt-3 text-sm text-muted-foreground">
             {registrationOpen
-              ? "Your application and documents will be sent to the restricted registration records."
-              : "Nothing entered here is sent or saved. The form will be enabled after registration, privacy approval, Supabase Storage, and security settings are configured."}
+              ? "Your application and documents will be sent for admin review. An account profile is created only if your application is approved."
+              : "Nothing entered here is sent or saved. The form will be enabled after registration, privacy approval, and Supabase settings are configured."}
           </p>
           </div>
         </form>

@@ -4,15 +4,21 @@ import EventsPage from "@/pages/Events"
 import ProjectsPage from "@/pages/Projects"
 import MorePages from "@/pages/More"
 import AuthPage from "@/pages/AuthPage"
+import AdminUsersPage from "@/pages/AdminUsersPage"
 
 function PagesRouter({
   page,
   onJoinClick,
+  onOpenUserManagement,
 }: {
   page: string
   onJoinClick: () => void
+  onOpenUserManagement: () => void
 }) {
-  if (page === "Login") return <AuthPage />
+  if (page === "Login" || page === "Profile") {
+    return <AuthPage onOpenUserManagement={onOpenUserManagement} />
+  }
+  if (page === "Admin User Management") return <AdminUsersPage />
   if (page === "Join the Community" || page === "Membership Guidelines") {
     return <RegistrationPage page={page} onJoinClick={onJoinClick} />
   }

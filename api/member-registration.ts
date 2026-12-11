@@ -1,9 +1,15 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js"
+import type { SupabaseClient } from "@supabase/supabase-js"
+import { randomUUID } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import {
+  getAdminSupabaseConfiguration,
+  requireAdmin,
+  requireAdminOrigin,
+} from "./admin-auth.js"
+import {
   authorizeMemberRegistration,
-  createMemberPermit,
-  requireMemberPermit,
+  createApplicationPermit,
+  requireApplicationPermit,
   RequestError,
 } from "./registration.js"
 
@@ -27,31 +33,15 @@ const userIdPattern =
 const allowedImageExtensions = "png|jpe?g|gif|webp|bmp|heic|avif"
 
 function getSupabaseConfiguration(): SupabaseConfiguration {
-  const url = process.env.SUPABASE_URL?.replace(/\/+$/, "")
   const anonKey = process.env.SUPABASE_ANON_KEY
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-
-  if (!url || !anonKey || !serviceRoleKey) {
+  if (!anonKey) {
     throw new RequestError(
       "Supabase registration is not configured. Contact the site administrator.",
       503
     )
   }
 
-  try {
-    if (new URL(url).protocol !== "https:") throw new Error()
-  } catch {
-    throw new RequestError("The Supabase project URL is misconfigured.", 503)
-  }
-
-  const client = createClient(url, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-      persistSession: false,
-    },
-  })
-
+  const { url, serviceRoleKey, client } = getAdminSupabaseConfiguration()
   return { url, anonKey, serviceRoleKey, client }
 }
 
@@ -61,6 +51,22 @@ function requireSupabasePrivacyApproval() {
       "Supabase registration is awaiting privacy notice approval.",
       503
     )
+  }
+}
+
+async function requireApplicantAuthUser(
+  userId: string,
+  config: SupabaseConfiguration
+) {
+  const { data, error } = await config.client.auth.admin.getUserById(userId)
+  if (error) {
+    if (error.status === 404) {
+      throw new RequestError("The applicant account was not found.", 404)
+    }
+    throw new RequestError("Could not verify the applicant account.", 502)
+  }
+  if (!data.user) {
+    throw new RequestError("The applicant account was not found.", 404)
   }
 }
 
@@ -121,6 +127,21 @@ function getServiceError(payload: unknown): string | undefined {
   return typeof message === "string" && message.length <= 240
     ? message
     : undefined
+}
+
+function getSafeUnexpectedErrorDetails(error: unknown) {
+  if (!(error instanceof Error)) {
+    return { errorName: "UnknownError", errorMessage: "Unknown error" }
+  }
+
+  const errorMessage = error.message
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted URL]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted email]")
+    .replace(/\b(?:Bearer\s+)?[A-Za-z0-9._~+/-]{32,}={0,2}\b/g, "[redacted]")
+    .replace(/\b(password|secret|token|apikey)\s*[:=]\s*[^,\s]+/gi, "$1=[redacted]")
+    .slice(0, 300)
+
+  return { errorName: error.name, errorMessage }
 }
 
 function getOptionalText(
@@ -300,19 +321,8 @@ async function createUploadUrl(
   requireSupabasePrivacyApproval()
   const userId = getBodyUserId(body)
   const submissionId = getSubmissionId(body)
-  requireMemberPermit(body, userId, submissionId)
-  const { data: member, error: memberError } = await config.client
-    .schema("users")
-    .from("members")
-    .select("id")
-    .eq("id", userId)
-    .maybeSingle()
-  if (memberError) {
-    throw new RequestError("Could not verify the applicant account.", 502)
-  }
-  if (!member) {
-    throw new RequestError("The applicant account was not found.", 404)
-  }
+  requireApplicationPermit(body, userId, submissionId)
+  await requireApplicantAuthUser(userId, config)
 
   const { kind, extension } = validateUploadMetadata(
     body.kind,
@@ -489,7 +499,8 @@ async function submitApplication(
   requireSupabasePrivacyApproval()
   const userId = getBodyUserId(body)
   const submissionId = getSubmissionId(body)
-  requireMemberPermit(body, userId, submissionId)
+  requireApplicationPermit(body, userId, submissionId)
+  await requireApplicantAuthUser(userId, config)
   const files = getStoragePaths(body.files, userId)
   const record = getApplicationRecord(body, userId, submissionId, files)
 
@@ -566,52 +577,57 @@ async function deleteSupabaseUser(
   }
 }
 
-async function deleteMemberProfile(
-  userId: string,
-  config: SupabaseConfiguration
-) {
-  const { error } = await config.client
-    .schema("users")
-    .from("members")
-    .delete()
-    .eq("id", userId)
-  if (error) {
-    throw new RequestError("The Supabase member profile could not be removed.", 502)
-  }
-}
-
-async function rollbackMember(
+async function rollbackApplicant(
   body: Record<string, unknown>,
   config: SupabaseConfiguration
 ) {
   const userId = getBodyUserId(body)
   const submissionId = getSubmissionId(body)
-  requireMemberPermit(body, userId, submissionId)
+  requireApplicationPermit(body, userId, submissionId)
   const storagePaths = getPartialStoragePaths(body.files, userId)
   const failures: string[] = []
 
-  try {
-    const { error } = await config.client
+  const { data: removedApplication, error: removalError } = await config.client
+    .schema("users")
+    .from("registration_applications")
+    .delete()
+    .eq("submission_id", submissionId)
+    .eq("user_id", userId)
+    .eq("status", "pending")
+    .select("submission_id")
+    .maybeSingle()
+  if (removalError) {
+    throw new RequestError(
+      "Could not safely roll back the registration application.",
+      502
+    )
+  }
+  if (!removedApplication) {
+    const { data: existingApplication, error: lookupError } = await config.client
       .schema("users")
       .from("registration_applications")
-      .delete()
+      .select("status")
       .eq("submission_id", submissionId)
       .eq("user_id", userId)
-    if (error) throw error
-  } catch {
-    failures.push("application record")
+      .maybeSingle()
+    if (lookupError) {
+      throw new RequestError(
+        "Could not verify the registration application status.",
+        502
+      )
+    }
+    if (existingApplication?.status === "approved") {
+      throw new RequestError(
+        "This application was approved before cleanup could finish. Contact the site administrator.",
+        409
+      )
+    }
   }
 
   try {
     await removeStorageFiles(storagePaths, config)
   } catch {
     failures.push("uploaded files")
-  }
-
-  try {
-    await deleteMemberProfile(userId, config)
-  } catch {
-    failures.push("member profile")
   }
 
   try {
@@ -629,13 +645,13 @@ async function rollbackMember(
   return { deleted: true }
 }
 
-async function createMember(
+async function createApplicantAccount(
   body: Record<string, unknown>,
   config: SupabaseConfiguration
 ) {
   requireSupabasePrivacyApproval()
 
-  const fullName = getText(body, "full_name", 200)
+  getText(body, "full_name", 200)
   const email = getText(body, "email", 320).toLowerCase()
   const studentId = getText(body, "student_id", 8)
   const submissionId = getSubmissionId(body)
@@ -678,44 +694,114 @@ async function createMember(
   }
 
   const userId = getAuthUserId(signupPayload)
-  const { error: profileError } = await config.client
+  return {
+    userId,
+    applicationPermit: createApplicationPermit(userId, submissionId),
+  }
+}
+
+async function listPendingApplications(
+  config: SupabaseConfiguration,
+  adminUserId: string
+) {
+  const { data, error } = await config.client
     .schema("users")
-    .from("members")
-    .insert({
-      id: userId,
-      full_name: fullName,
-      email,
-      student_id: studentId,
-    })
-  if (profileError) {
-    try {
-      await deleteSupabaseUser(userId, config)
-    } catch (cleanupError) {
-      console.error(
-        "Supabase profile insert failed and account cleanup failed.",
-        cleanupError instanceof Error ? cleanupError.name : "UnknownError"
-      )
-      throw new RequestError(
-        "The profile could not be saved and the temporary account could not be removed. Contact the site administrator.",
-        502
-      )
-    }
+    .from("registration_applications")
+    .select(
+      "submission_id,user_id,full_name,preferred_name,personal_email,school_email,mobile_number,student_id,program,year_level,section,graduation_year,skill_level,interest_areas,microsoft_tools,github_username,portfolio_link,previous_community,motivation,learning_goals,contribution,activities,committees,availability,status"
+    )
+    .eq("status", "pending")
+    .neq("user_id", adminUserId)
+    .order("consent_date", { ascending: false })
+  if (error) {
     throw new RequestError(
-      `The Supabase member profile could not be saved: ${profileError.message}`,
+      `Could not load registration applications: ${error.message}`,
       502
     )
   }
+  return { applications: data }
+}
 
-  return {
-    userId,
-    memberPermit: createMemberPermit(userId, submissionId),
+async function createApplicationFileUrl(
+  body: Record<string, unknown>,
+  config: SupabaseConfiguration,
+  adminUserId: string
+) {
+  const submissionId = getSubmissionId(body)
+  const fileKey = getText(body, "fileKey", 20)
+  if (fileKey !== "cv" && fileKey !== "ovrf" && fileKey !== "letter") {
+    throw new RequestError("The application document is invalid.", 400)
   }
+
+  const { data: application, error: applicationError } = await config.client
+    .schema("users")
+    .from("registration_applications")
+    .select("user_id,cv_path,ovrf_path,letter_of_intent_path")
+    .eq("submission_id", submissionId)
+    .eq("status", "pending")
+    .maybeSingle()
+  if (applicationError) {
+    throw new RequestError(
+      `Could not load the application documents: ${applicationError.message}`,
+      502
+    )
+  }
+  if (!application || application.user_id === adminUserId) {
+    throw new RequestError("The pending application was not found.", 404)
+  }
+
+  const userId = getBodyUserId({ userId: application.user_id })
+  const files = getStoragePaths(
+    {
+      cv: application.cv_path,
+      ovrf: application.ovrf_path,
+      letter: application.letter_of_intent_path,
+    },
+    userId
+  )
+  const { data, error } = await config.client.storage
+    .from(storageBucket)
+    .createSignedUrl(files[fileKey], 10 * 60)
+  if (error) {
+    throw new RequestError(
+      `Could not create a secure link for the ${fileKey} document: ${error.message}`,
+      502
+    )
+  }
+  return { signedUrl: data.signedUrl, expiresInSeconds: 10 * 60 }
+}
+
+async function approveApplication(
+  body: Record<string, unknown>,
+  config: SupabaseConfiguration
+) {
+  const submissionId = getSubmissionId(body)
+  const { error } = await config.client.rpc(
+    "approve_registration_application",
+    { p_submission_id: submissionId }
+  )
+  if (error) {
+    if (error.code === "P0002") {
+      throw new RequestError(
+        "This application is no longer pending or could not be found.",
+        409
+      )
+    }
+    throw new RequestError(
+      `Could not approve this application: ${error.message}`,
+      502
+    )
+  }
+  return { approved: true }
 }
 
 export default async function handler(
   request: VercelRequest,
   response: VercelResponse
 ) {
+  const requestId = randomUUID()
+  let action = "parse-request"
+  response.setHeader("X-Request-Id", requestId)
   response.setHeader("Cache-Control", "no-store")
   if (request.method !== "POST") {
     response.setHeader("Allow", "POST")
@@ -725,18 +811,41 @@ export default async function handler(
 
   try {
     const body = getBody(request)
+    action =
+      typeof body.action === "string" ? body.action.slice(0, 50) : "unknown"
+    const isAdminAction =
+      body.action === "list-applications" ||
+      body.action === "approve-application" ||
+      body.action === "create-application-file-url"
+    let config: SupabaseConfiguration
+    if (isAdminAction) {
+      requireAdminOrigin(request)
+      config = getSupabaseConfiguration()
+      const adminUserId = await requireAdmin(request, config.client)
+      let result: unknown
+      if (body.action === "list-applications") {
+        result = await listPendingApplications(config, adminUserId)
+      } else if (body.action === "approve-application") {
+        result = await approveApplication(body, config)
+      } else {
+        result = await createApplicationFileUrl(body, config, adminUserId)
+      }
+      response.status(200).json(result)
+      return
+    }
+
     authorizeMemberRegistration(request, body)
-    const config = getSupabaseConfiguration()
+    config = getSupabaseConfiguration()
 
     let result: unknown
-    if (body.action === "create") {
-      result = await createMember(body, config)
+    if (body.action === "create-applicant-account") {
+      result = await createApplicantAccount(body, config)
     } else if (body.action === "create-upload-url") {
       result = await createUploadUrl(body, config)
     } else if (body.action === "submit-application") {
       result = await submitApplication(body, config)
     } else if (body.action === "rollback") {
-      result = await rollbackMember(body, config)
+      result = await rollbackApplicant(body, config)
     } else {
       throw new RequestError("The member registration action is invalid.", 400)
     }
@@ -748,10 +857,14 @@ export default async function handler(
     }
     console.error(
       "Supabase member registration failed unexpectedly.",
-      error instanceof Error ? error.name : "UnknownError"
+      {
+        requestId,
+        action,
+        ...getSafeUnexpectedErrorDetails(error),
+      }
     )
     response.status(500).json({
-      error: "The Supabase account could not be created. Please try again later.",
+      error: "The Supabase registration request could not be completed. Please try again later.",
     })
   }
 }
