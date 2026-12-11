@@ -1326,9 +1326,7 @@ function JoinCommunityPage() {
               </div>
               <label
                 htmlFor="privacyConsent"
-                className={`flex items-start gap-3 rounded-lg border border-border p-3 ${
-                  registrationOpen ? "cursor-pointer" : "cursor-not-allowed opacity-60"
-                }`}
+                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3"
               >
                 <input
                   id="privacyConsent"
@@ -1336,7 +1334,6 @@ function JoinCommunityPage() {
                   name="privacyConsent"
                   value="I agree to the Data Privacy Consent Notice"
                   required
-                  disabled={!registrationOpen}
                   className="mt-0.5 size-4 shrink-0 accent-primary"
                 />
                 <span className="text-sm font-semibold leading-5">
