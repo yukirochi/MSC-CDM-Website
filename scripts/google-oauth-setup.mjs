@@ -69,10 +69,7 @@ const { codeVerifier, codeChallenge } =
 const authorizationUrl = oauthClient.generateAuthUrl({
   access_type: "offline",
   prompt: "consent",
-  scope: [
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/spreadsheets",
-  ],
+  scope: ["https://www.googleapis.com/auth/spreadsheets"],
   state,
   code_challenge: codeChallenge,
   code_challenge_method: "S256",
@@ -84,7 +81,7 @@ const timeout = setTimeout(
 )
 
 try {
-  console.log("\nOpen this URL and authorize the Google account that owns or can edit the registration files:\n")
+  console.log("\nOpen this URL and authorize the Google account that can edit the registration spreadsheet:\n")
   console.log(authorizationUrl)
   const code = await authorizationCode
   const { tokens } = await oauthClient.getToken({ code, codeVerifier })

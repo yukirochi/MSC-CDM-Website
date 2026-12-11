@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import logo from "@/assets/logo/a373d43f-61d3-4ecb-b6ae-4bef2e3d252f-removebg-preview.png"
+import { getSupabaseClient } from "@/lib/supabase"
 import { PageShell } from "@/pages/PageShell"
 
 const cvTemplateUrl =
@@ -345,10 +346,15 @@ function JoinCommunityPage() {
   const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY
   const supabaseRegistrationEnabled =
     import.meta.env.VITE_SUPABASE_REGISTRATION_ENABLED === "true"
+  const supabaseBrowserConfigured = Boolean(
+    import.meta.env.VITE_SUPABASE_URL &&
+      import.meta.env.VITE_SUPABASE_ANON_KEY
+  )
   const registrationOpen =
     import.meta.env.VITE_REGISTRATION_ENABLED !== "false" &&
     privacyNoticeApproved &&
     supabaseRegistrationEnabled &&
+    supabaseBrowserConfigured &&
     Boolean(turnstileSiteKey)
 
   function moveToStep(step: number) {
@@ -476,66 +482,45 @@ function JoinCommunityPage() {
   async function uploadFile(
     file: File,
     kind: UploadKey,
+    userId: string,
+    submissionId: string,
+    memberPermit: string,
     permit: string,
-    folderId: string
+    onPathCreated: (path: string) => void
   ): Promise<string> {
     const mimeType =
       file.type ||
       (file.name.toLowerCase().endsWith(".pdf")
         ? "application/pdf"
         : "application/octet-stream")
-    const session = await postRegistrationRequest({
-      action: "start-upload",
+    const uploadGrant = await postMemberRegistrationRequest({
+      action: "create-upload-url",
+      userId,
+      submissionId,
+      memberPermit,
       kind,
       name: file.name,
       mimeType,
       size: file.size,
-      folderId,
     }, permit)
-    if (typeof session.uploadUrl !== "string") {
-      throw new Error("The upload service did not create an upload session.")
+    if (
+      typeof uploadGrant.path !== "string" ||
+      typeof uploadGrant.token !== "string"
+    ) {
+      throw new Error("The storage service did not create a signed upload.")
     }
+    onPathCreated(uploadGrant.path)
 
-    const uploadChunkSize = 1024 * 1024
-    for (let offset = 0; offset < file.size; offset += uploadChunkSize) {
-      const bytes = new Uint8Array(
-        await file.slice(offset, offset + uploadChunkSize).arrayBuffer()
-      )
-      let binary = ""
-      for (let index = 0; index < bytes.length; index += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-      }
-
-      const result = await postRegistrationRequest({
-        action: "upload-chunk",
-        uploadUrl: session.uploadUrl,
-        mimeType,
-        offset,
-        totalSize: file.size,
-        chunk: btoa(binary),
-      }, permit)
-      if (offset + bytes.length < file.size && result.complete !== false) {
-        throw new Error("The document upload stopped before completion.")
-      }
-      if (offset + bytes.length === file.size) {
-        if (result.complete !== true || typeof result.fileId !== "string") {
-          throw new Error("The document upload was not confirmed.")
-        }
-        return result.fileId
-      }
+    const { error } = await getSupabaseClient()
+      .storage.from("application-documents")
+      .uploadToSignedUrl(uploadGrant.path, uploadGrant.token, file, {
+        contentType: mimeType,
+        upsert: false,
+      })
+    if (error) {
+      throw new Error(`Could not upload ${kind}: ${error.message}`)
     }
-    throw new Error("The document upload did not complete.")
-  }
-
-  async function createSubmissionFolder(permit: string): Promise<string> {
-    const result = await postRegistrationRequest(
-      { action: "create-submission-folder" },
-      permit
-    )
-    if (typeof result.folderId !== "string") {
-      throw new Error("The service could not create a private application folder.")
-    }
-    return result.folderId
+    return uploadGrant.path
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -560,9 +545,10 @@ function JoinCommunityPage() {
     }
 
     setIsSubmitting(true)
-    const uploadedFileIds: string[] = []
-    let submissionFolderId = ""
+    const storagePaths: Partial<Record<UploadKey, string>> = {}
+    const submissionId = crypto.randomUUID()
     let supabaseUserId = ""
+    let memberPermit = ""
     let permit = ""
     try {
       const verification = await postRegistrationRequest({
@@ -573,8 +559,6 @@ function JoinCommunityPage() {
         throw new Error("The security check could not be verified.")
       }
       permit = verification.permit
-      setUploadStatus("Creating a private application folder...")
-      submissionFolderId = await createSubmissionFolder(permit)
 
       const fileEntries: Array<[UploadKey, FormDataEntryValue | null]> = [
         ["cv", formData.get("cv")],
@@ -587,18 +571,6 @@ function JoinCommunityPage() {
         }
         return [kind, value] as const
       })
-      const fileIds: Partial<Record<UploadKey, string>> = {}
-      for (const [kind, file] of files) {
-        setUploadStatus(`Uploading ${file.name}...`)
-        const fileId = await uploadFile(
-          file,
-          kind,
-          permit,
-          submissionFolderId
-        )
-        uploadedFileIds.push(fileId)
-        fileIds[kind] = fileId
-      }
 
       const textValue = (name: string) => formData.get(name)?.toString() ?? ""
       const listValue = (name: string) =>
@@ -611,17 +583,41 @@ function JoinCommunityPage() {
           email: textValue("personalEmail"),
           student_id: textValue("studentId"),
           password: textValue("accountPassword"),
+          submissionId,
         },
         permit
       )
-      if (typeof memberResult.userId !== "string") {
+      if (
+        typeof memberResult.userId !== "string" ||
+        typeof memberResult.memberPermit !== "string"
+      ) {
         throw new Error("The member service did not return an account ID.")
       }
       supabaseUserId = memberResult.userId
+      memberPermit = memberResult.memberPermit
 
-      setUploadStatus("Saving your application...")
-      const result = await postRegistrationRequest({
-        action: "submit",
+      for (const [kind, file] of files) {
+        setUploadStatus(`Uploading ${file.name} to private storage...`)
+        await uploadFile(
+          file,
+          kind,
+          supabaseUserId,
+          submissionId,
+          memberPermit,
+          permit,
+          (path) => {
+            storagePaths[kind] = path
+          }
+        )
+      }
+
+      if (!storagePaths.cv || !storagePaths.ovrf || !storagePaths.letter) {
+        throw new Error("The required documents were not uploaded.")
+      }
+
+      const applicationData = {
+        userId: supabaseUserId,
+        submissionId,
         fullName: textValue("fullName"),
         preferredName: textValue("preferredName"),
         personalEmail: textValue("personalEmail"),
@@ -650,10 +646,21 @@ function JoinCommunityPage() {
         committees: listValue("committees"),
         availability: listValue("availability"),
         membershipAgreements: listValue("membershipAgreements"),
-        folderId: submissionFolderId,
         privacyConsent: textValue("privacyConsent") !== "",
         signature: textValue("signature"),
-        files: fileIds,
+        files: storagePaths,
+      }
+
+      setUploadStatus("Saving your application to Supabase...")
+      await postMemberRegistrationRequest(
+        { action: "submit-application", memberPermit, ...applicationData },
+        permit
+      )
+
+      setUploadStatus("Saving your application to the spreadsheet...")
+      const result = await postRegistrationRequest({
+        action: "submit",
+        ...applicationData,
       }, permit)
 
       setSubmissionSuccess(true)
@@ -675,28 +682,21 @@ function JoinCommunityPage() {
       if (supabaseUserId) {
         try {
           await postMemberRegistrationRequest(
-            { action: "rollback", userId: supabaseUserId },
+            {
+              action: "rollback",
+              userId: supabaseUserId,
+              submissionId,
+              memberPermit,
+              files: storagePaths,
+            },
             permit
           )
         } catch {
-          message = `${message} The temporary Supabase account could not be removed; contact the site administrator.`
+          message = `${message} Temporary Supabase data or uploaded files may need to be removed manually.`
         }
       }
       setSubmissionError(message)
       setUploadStatus("")
-      if (uploadedFileIds.length > 0 || submissionFolderId) {
-        try {
-          await postRegistrationRequest({
-            action: "cleanup",
-            fileIds: uploadedFileIds,
-            folderId: submissionFolderId,
-          }, permit)
-        } catch {
-          setSubmissionError(
-            `${message} The temporary application folder or its files may need to be removed from Drive manually.`
-          )
-        }
-      }
     } finally {
       setIsSubmitting(false)
       setTurnstileToken("")
@@ -1439,7 +1439,7 @@ function JoinCommunityPage() {
           <p className="mt-3 text-sm text-muted-foreground">
             {registrationOpen
               ? "Your application and documents will be sent to the restricted registration records."
-              : "Nothing entered here is sent or saved. The form will be enabled after registration, privacy approval, Supabase, and security settings are configured."}
+              : "Nothing entered here is sent or saved. The form will be enabled after registration, privacy approval, Supabase Storage, and security settings are configured."}
           </p>
           </div>
         </form>

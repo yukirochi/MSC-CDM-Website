@@ -8,13 +8,12 @@ type VercelResponse = ServerResponse & {
   status: (statusCode: number) => VercelResponse
 }
 
-const maximumUploadBytes = 10 * 1024 * 1024
-const uploadChunkBytes = 1024 * 1024
 const defaultSpreadsheetId =
   "1-BQh1Lewx_OCfSyRxQXOTIpQSMhxC8_Nc3acUmWrtPQ"
-const defaultDriveFolderId = "1ow1m3sImzblmsmFCEbOH72jLRzapDo-X"
 const applicantDeclaration =
   "I have read, understood, and agree to the terms of this Data Privacy Consent Notice, and I hereby give my consent to Microsoft Student Community – Colegio de Montalban to collect, process, and store my personal information and supporting documents in accordance with Republic Act No. 10173."
+const userIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const registrationHeaders = [
   "Submission ID",
@@ -47,16 +46,14 @@ const registrationHeaders = [
   "Committees",
   "Availability",
   "Membership Agreements",
-  "CV Drive File ID",
-  "OVRF / COE Drive File ID",
-  "Letter of Intent Drive File ID",
+  "CV Storage Path",
+  "OVRF / COE Storage Path",
+  "Letter of Intent Storage Path",
   "Privacy Consent",
   "Signature",
   "Consent Date",
-  "Documents Folder Link",
+  "Supabase User ID",
 ]
-
-type UploadKind = "cv" | "ovrf" | "letter"
 
 export class RequestError extends Error {
   readonly status: number
@@ -76,8 +73,6 @@ function getConfiguration() {
   const oauthRefreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN
   const spreadsheetId =
     process.env.REGISTRATION_SHEET_ID || defaultSpreadsheetId
-  const folderId =
-    process.env.REGISTRATION_DRIVE_FOLDER_ID || defaultDriveFolderId
   const tabName = process.env.REGISTRATION_SHEET_TAB || "Applications"
   const allowedOrigin = process.env.REGISTRATION_ALLOWED_ORIGIN
   const turnstileSecret = process.env.TURNSTILE_SECRET_KEY
@@ -88,7 +83,6 @@ function getConfiguration() {
     !oauthClientSecret ||
     !oauthRefreshToken ||
     !spreadsheetId ||
-    !folderId ||
     !allowedOrigin ||
     !turnstileSecret ||
     !permitSecret ||
@@ -105,7 +99,6 @@ function getConfiguration() {
     oauthClientSecret,
     oauthRefreshToken,
     spreadsheetId,
-    folderId,
     tabName,
     allowedOrigin,
     turnstileSecret,
@@ -233,6 +226,76 @@ function requirePermit(
   }
 }
 
+export function createMemberPermit(userId: string, submissionId: string) {
+  const secret = process.env.REGISTRATION_TOKEN_SECRET
+  if (!secret || secret.length < 32) {
+    throw new RequestError(
+      "Registration is not configured. Contact the site administrator.",
+      503
+    )
+  }
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId,
+      submissionId,
+      expiresAt: Date.now() + 60 * 60 * 1000,
+    })
+  ).toString("base64url")
+  const signature = createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url")
+  return `${payload}.${signature}`
+}
+
+export function requireMemberPermit(
+  body: Record<string, unknown>,
+  userId: string,
+  submissionId: string
+) {
+  const secret = process.env.REGISTRATION_TOKEN_SECRET
+  if (!secret || secret.length < 32) {
+    throw new RequestError(
+      "Registration is not configured. Contact the site administrator.",
+      503
+    )
+  }
+  const permit = getText(body, "memberPermit", 2048, true)
+  const [payload, signature, extra] = permit.split(".")
+  if (!payload || !signature || extra) {
+    throw new RequestError("The member registration session is invalid.", 400)
+  }
+
+  const expectedSignature = createHmac("sha256", secret)
+    .update(payload)
+    .digest()
+  const actualSignature = Buffer.from(signature, "base64url")
+  if (
+    actualSignature.length !== expectedSignature.length ||
+    !timingSafeEqual(actualSignature, expectedSignature)
+  ) {
+    throw new RequestError("The member registration session is invalid.", 400)
+  }
+
+  let decoded: {
+    expiresAt?: number
+    userId?: string
+    submissionId?: string
+  }
+  try {
+    decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))
+  } catch {
+    throw new RequestError("The member registration session is invalid.", 400)
+  }
+  if (
+    typeof decoded.expiresAt !== "number" ||
+    decoded.expiresAt <= Date.now() ||
+    decoded.userId !== userId ||
+    decoded.submissionId !== submissionId
+  ) {
+    throw new RequestError("The member registration session expired.", 400)
+  }
+}
+
 function getSafeErrorMessage(error: unknown): string {
   if (!(error instanceof Error)) return "Unknown error"
 
@@ -335,25 +398,47 @@ function getStringList(
   return items
 }
 
-function getFileIds(body: Record<string, unknown>): Record<UploadKind, string> {
+function getStoragePaths(
+  body: Record<string, unknown>,
+  userId: string
+): { cv: string; ovrf: string; letter: string } {
   const value = body.files
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new RequestError("All required documents must be uploaded.", 400)
   }
   const files = value as Record<string, unknown>
-  const ids = {
+  const rawPaths = {
     cv: files.cv,
     ovrf: files.ovrf,
     letter: files.letter,
   }
   if (
-    Object.values(ids).some(
-      (id) => typeof id !== "string" || !/^[\w-]{10,}$/.test(id)
-    )
+    typeof rawPaths.cv !== "string" ||
+    typeof rawPaths.ovrf !== "string" ||
+    typeof rawPaths.letter !== "string"
   ) {
     throw new RequestError("All required documents must be uploaded.", 400)
   }
-  return ids as Record<UploadKind, string>
+  const paths = {
+    cv: rawPaths.cv,
+    ovrf: rawPaths.ovrf,
+    letter: rawPaths.letter,
+  }
+  const validPaths = [
+    new RegExp(`^${userId}/cv_\\d+\\.pdf$`, "i").test(paths.cv),
+    new RegExp(
+      `^${userId}/ovrf_\\d+\\.(png|jpe?g|gif|webp|bmp|heic|avif)$`,
+      "i"
+    ).test(paths.ovrf),
+    new RegExp(
+      `^${userId}/letter_\\d+\\.(pdf|png|jpe?g|gif|webp|bmp|heic|avif)$`,
+      "i"
+    ).test(paths.letter),
+  ]
+  if (validPaths.some((valid) => !valid)) {
+    throw new RequestError("The uploaded document paths are invalid.", 400)
+  }
+  return paths
 }
 
 function getGoogleAuth() {
@@ -417,18 +502,14 @@ async function getGoogleErrorDetails(response: Response) {
   return details
 }
 
-async function googleFetch(
-  path: string,
-  init: RequestInit = {},
-  host = "www.googleapis.com"
-): Promise<Response> {
+async function googleFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const auth = getGoogleAuth()
   const token = await auth.getAccessToken()
   if (!token.token) {
     throw new RequestError("Could not authenticate with Google.", 502)
   }
 
-  const response = await fetch(`https://${host}${path}`, {
+  const response = await fetch(`https://sheets.googleapis.com${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token.token}`,
@@ -437,270 +518,12 @@ async function googleFetch(
   })
   if (!response.ok) {
     const details = await getGoogleErrorDetails(response)
-    const serviceName =
-      host === "sheets.googleapis.com" ? "Google Sheets" : "Google Drive"
     throw new RequestError(
-      `${serviceName} rejected the request (HTTP ${response.status}${details.length ? `; ${details.join("; ")}` : ""}). Check the request details and OAuth account access.`,
+      `Google Sheets rejected the request (HTTP ${response.status}${details.length ? `; ${details.join("; ")}` : ""}). Check the request details and OAuth account access.`,
       502
     )
   }
   return response
-}
-
-function validateUpload(kind: UploadKind, name: string, mimeType: string, size: number) {
-  if (
-    !name ||
-    name.length > 160 ||
-    name.includes("/") ||
-    name.includes("\\") ||
-    !Number.isInteger(size) ||
-    size <= 0 ||
-    size > maximumUploadBytes
-  ) {
-    throw new RequestError("The selected file is invalid or too large.", 400)
-  }
-
-  const extension = name.toLowerCase().split(".").pop()
-  const isPdf = mimeType === "application/pdf" || extension === "pdf"
-  const isImage = mimeType.startsWith("image/") ||
-    /\.(png|jpe?g|gif|webp|bmp|heic|avif)$/i.test(name)
-
-  if (
-    (kind === "cv" && !isPdf) ||
-    (kind === "ovrf" && !isImage) ||
-    (kind === "letter" && !isPdf && !isImage)
-  ) {
-    throw new RequestError("The selected file type is not allowed.", 400)
-  }
-}
-
-async function startUpload(body: Record<string, unknown>) {
-  const kind = body.kind
-  if (kind !== "cv" && kind !== "ovrf" && kind !== "letter") {
-    throw new RequestError("The document type is invalid.", 400)
-  }
-  const name = getText(body, "name", 160, true)
-  const mimeType = getText(body, "mimeType", 120, true)
-  const size = body.size
-  if (typeof size !== "number") {
-    throw new RequestError("The file size is invalid.", 400)
-  }
-  validateUpload(kind, name, mimeType, size)
-
-  const config = getConfiguration()
-  const folderId = getText(body, "folderId", 256, true)
-  const submissionFolder = await verifySubmissionFolder(folderId, config.folderId)
-  const response = await googleFetch(
-    "/upload/drive/v3/files?uploadType=resumable&fields=id%2Cname&supportsAllDrives=true",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Upload-Content-Type": mimeType,
-        "X-Upload-Content-Length": String(size),
-      },
-      body: JSON.stringify({
-        name: name.replace(/[\r\n]/g, "_"),
-        mimeType,
-        parents: [submissionFolder.id],
-      }),
-    }
-  )
-
-  const uploadUrl = response.headers.get("location")
-  if (!uploadUrl) {
-    throw new RequestError("Google did not provide an upload session.", 502)
-  }
-  const parsedUrl = new URL(uploadUrl)
-  if (
-    parsedUrl.hostname !== "www.googleapis.com" ||
-    !parsedUrl.pathname.startsWith("/upload/drive/v3/files")
-  ) {
-    throw new RequestError("Google returned an invalid upload session.", 502)
-  }
-  return { uploadUrl }
-}
-
-async function createSubmissionFolder() {
-  const config = getConfiguration()
-  const response = await googleFetch(
-    "/drive/v3/files?fields=id%2Cname&supportsAllDrives=true",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: `Application-${randomUUID()}`,
-        mimeType: "application/vnd.google-apps.folder",
-        parents: [config.folderId],
-      }),
-    }
-  )
-  const folder = (await response.json()) as { id?: string }
-  if (!folder.id || !/^[\w-]{10,}$/.test(folder.id)) {
-    throw new RequestError("Google did not confirm the application folder.", 502)
-  }
-  return { folderId: folder.id }
-}
-
-async function verifySubmissionFolder(folderId: string, parentFolderId: string) {
-  if (!/^[\w-]{10,}$/.test(folderId)) {
-    throw new RequestError("The application folder is invalid.", 400)
-  }
-  const response = await googleFetch(
-    `/drive/v3/files/${encodeURIComponent(folderId)}?fields=id%2CmimeType%2Cparents&supportsAllDrives=true`
-  )
-  const folder = (await response.json()) as {
-    id?: string
-    mimeType?: string
-    parents?: string[]
-  }
-  if (
-    !folder.id ||
-    folder.mimeType !== "application/vnd.google-apps.folder" ||
-    !folder.parents?.includes(parentFolderId)
-  ) {
-    throw new RequestError(
-      "The application folder is not inside the configured registration folder.",
-      400
-    )
-  }
-  return folder
-}
-
-async function getDriveErrorReason(response: Response) {
-  let payload: unknown
-  try {
-    payload = await response.json()
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined
-    throw error
-  }
-  if (typeof payload !== "object" || payload === null || !("error" in payload)) {
-    return undefined
-  }
-
-  const googleError = payload.error
-  if (typeof googleError !== "object" || googleError === null) return undefined
-
-  const errors = "errors" in googleError ? googleError.errors : undefined
-  const reason = Array.isArray(errors)
-    ? errors.find(
-        (item) =>
-          typeof item === "object" &&
-          item !== null &&
-          "reason" in item &&
-          typeof item.reason === "string"
-      )?.reason
-    : undefined
-
-  return typeof reason === "string" && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(reason)
-    ? reason
-    : undefined
-}
-
-function getDriveErrorHint(reason: string | undefined) {
-  switch (reason) {
-    case "storageQuotaExceeded":
-      return " The authorized Google account may not have upload quota; try a Google Workspace Shared Drive."
-    case "insufficientFilePermissions":
-      return " Confirm the Google account authorized for OAuth has Editor access to the exact destination folder."
-    case "teamDriveMembershipRequired":
-      return " Add the OAuth-authorized Google account to the Shared Drive with a role that can add files."
-    case "accessNotConfigured":
-      return " Enable the Google Drive API in the OAuth client's Google Cloud project."
-    case "domainPolicy":
-      return " A Google Workspace policy may be blocking the upload; ask the Workspace administrator."
-    default:
-      return ""
-  }
-}
-
-async function uploadChunk(body: Record<string, unknown>) {
-  const uploadUrl = getText(body, "uploadUrl", 2048, true)
-  const mimeType = getText(body, "mimeType", 120, true)
-  const offset = body.offset
-  const totalSize = body.totalSize
-  const encodedChunk = body.chunk
-  if (
-    typeof offset !== "number" ||
-    !Number.isInteger(offset) ||
-    offset < 0 ||
-    typeof totalSize !== "number" ||
-    !Number.isInteger(totalSize) ||
-    totalSize <= 0 ||
-    totalSize > maximumUploadBytes ||
-    typeof encodedChunk !== "string" ||
-    encodedChunk.length > 1_500_000 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      encodedChunk
-    )
-  ) {
-    throw new RequestError("The upload chunk is invalid.", 400)
-  }
-
-  let parsedUrl: URL
-  try {
-    parsedUrl = new URL(uploadUrl)
-  } catch {
-    throw new RequestError("The upload session is invalid.", 400)
-  }
-  if (
-    parsedUrl.hostname !== "www.googleapis.com" ||
-    !parsedUrl.pathname.startsWith("/upload/drive/v3/files") ||
-    !parsedUrl.searchParams.has("upload_id")
-  ) {
-    throw new RequestError("The upload session is invalid.", 400)
-  }
-
-  const chunk = Buffer.from(encodedChunk, "base64")
-  if (
-    chunk.length === 0 ||
-    chunk.length > uploadChunkBytes ||
-    (offset + chunk.length < totalSize && chunk.length !== uploadChunkBytes) ||
-    offset + chunk.length > totalSize ||
-    (offset % uploadChunkBytes !== 0)
-  ) {
-    throw new RequestError("The upload chunk size or offset is invalid.", 400)
-  }
-
-  const auth = getGoogleAuth()
-  const token = await auth.getAccessToken()
-  if (!token.token) {
-    throw new RequestError("Could not authenticate with Google.", 502)
-  }
-
-  const response = await fetch(parsedUrl, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${token.token}`,
-      "Content-Length": String(chunk.length),
-      "Content-Range": `bytes ${offset}-${offset + chunk.length - 1}/${totalSize}`,
-      "Content-Type": mimeType,
-    },
-    body: new Uint8Array(chunk),
-    redirect: "manual",
-  })
-
-  if (response.status === 308) {
-    const range = response.headers.get("range")
-    const lastUploadedByte = range?.match(/^bytes=0-(\d+)$/)?.[1]
-    if (!lastUploadedByte || Number(lastUploadedByte) + 1 !== offset + chunk.length) {
-      throw new RequestError("Google could not confirm the document upload chunk.", 502)
-    }
-    return { complete: false, uploadedBytes: Number(lastUploadedByte) + 1 }
-  }
-  if (!response.ok) {
-    const reason = await getDriveErrorReason(response)
-    throw new RequestError(
-      `Google rejected the document upload (HTTP ${response.status}${reason ? `, reason: ${reason}` : ""}).${getDriveErrorHint(reason)}`,
-      502
-    )
-  }
-  const uploadedFile = (await response.json()) as { id?: string }
-  if (!uploadedFile.id) {
-    throw new RequestError("Google did not confirm the uploaded document.", 502)
-  }
-  return { complete: true, fileId: uploadedFile.id }
 }
 
 function escapeSheetName(name: string) {
@@ -710,9 +533,7 @@ function escapeSheetName(name: string) {
 async function ensureRegistrationTab() {
   const { spreadsheetId, tabName } = getConfiguration()
   let spreadsheet = await googleFetch(
-    `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId%2Ctitle%2CgridProperties(columnCount))`,
-    {},
-    "sheets.googleapis.com"
+    `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId%2Ctitle%2CgridProperties(columnCount))`
   )
   let metadata = (await spreadsheet.json()) as {
     sheets?: Array<{
@@ -736,13 +557,10 @@ async function ensureRegistrationTab() {
         body: JSON.stringify({
           requests: [{ addSheet: { properties: { title: tabName } } }],
         }),
-      },
-      "sheets.googleapis.com"
+      }
     )
     spreadsheet = await googleFetch(
-      `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId%2Ctitle%2CgridProperties(columnCount))`,
-      {},
-      "sheets.googleapis.com"
+      `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId%2Ctitle%2CgridProperties(columnCount))`
     )
     metadata = (await spreadsheet.json()) as {
       sheets?: Array<{
@@ -784,21 +602,16 @@ async function ensureRegistrationTab() {
             },
           ],
         }),
-      },
-      "sheets.googleapis.com"
+      }
     )
   }
 
   const quotedTab = escapeSheetName(tabName)
   const headerResponse = await googleFetch(
-    `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab}!1:1`)}`,
-    {},
-    "sheets.googleapis.com"
+    `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab}!1:1`)}`
   )
   const headerData = (await headerResponse.json()) as { values?: string[][] }
   const existingHeaders = headerData.values?.[0] ?? []
-  const previousHeaders = registrationHeaders.slice(0, -1)
-
   if (existingHeaders.length === 0) {
     await googleFetch(
       `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab}!A1`)}?valueInputOption=RAW`,
@@ -806,23 +619,7 @@ async function ensureRegistrationTab() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ values: [registrationHeaders] }),
-      },
-      "sheets.googleapis.com"
-    )
-  } else if (
-    existingHeaders.length === previousHeaders.length &&
-    existingHeaders.every((header, index) => header.trim() === previousHeaders[index])
-  ) {
-    await googleFetch(
-      `/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab}!AK1`)}?valueInputOption=RAW`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          values: [[registrationHeaders[registrationHeaders.length - 1]]],
-        }),
-      },
-      "sheets.googleapis.com"
+      }
     )
   } else if (
     existingHeaders.length !== registrationHeaders.length ||
@@ -838,8 +635,7 @@ async function ensureRegistrationTab() {
 
 async function appendRegistrationRow(
   values: string[],
-  config: ReturnType<typeof getConfiguration>,
-  folderId: string
+  config: ReturnType<typeof getConfiguration>
 ) {
   const { sheetId } = await ensureRegistrationTab()
   if (values.length !== registrationHeaders.length) {
@@ -857,15 +653,9 @@ async function appendRegistrationRow(
               sheetId,
               rows: [
                 {
-                  values: values.map((value, index) =>
-                    index === registrationHeaders.length - 1
-                      ? {
-                          userEnteredValue: {
-                            formulaValue: `=HYPERLINK("https://drive.google.com/drive/folders/${folderId}","Open documents")`,
-                          },
-                        }
-                      : { userEnteredValue: { stringValue: value } }
-                  ),
+                  values: values.map((value) => ({
+                    userEnteredValue: { stringValue: value },
+                  })),
                 },
               ],
               fields: "userEnteredValue",
@@ -873,25 +663,9 @@ async function appendRegistrationRow(
           },
         ],
       }),
-    },
-    "sheets.googleapis.com"
+    }
   )
   return { submissionId: values[0] }
-}
-
-async function verifyUploadedFile(fileId: string, folderId: string) {
-  const response = await googleFetch(
-    `/drive/v3/files/${encodeURIComponent(fileId)}?fields=id%2Cname%2Cparents&supportsAllDrives=true`
-  )
-  const file = (await response.json()) as {
-    id?: string
-    name?: string
-    parents?: string[]
-  }
-  if (!file.id || !file.parents?.includes(folderId)) {
-    throw new RequestError("An uploaded document is not in the registration folder.", 400)
-  }
-  return file
 }
 
 async function submitRegistration(body: Record<string, unknown>) {
@@ -907,16 +681,15 @@ async function submitRegistration(body: Record<string, unknown>) {
     throw new RequestError("The studentId field must match the format 00-00000.", 400)
   }
 
-  const folderId = getText(body, "folderId", 256, true)
-  const folder = await verifySubmissionFolder(folderId, config.folderId)
-  const files = getFileIds(body)
-  const fileIds = Object.values(files)
-  const uploadedFiles = await Promise.all(
-    fileIds.map((fileId) => verifyUploadedFile(fileId, folder.id))
-  )
-  if (uploadedFiles.length !== 3) {
-    throw new RequestError("All required documents must be uploaded.", 400)
+  const userId = getText(body, "userId", 36, true)
+  if (!userIdPattern.test(userId)) {
+    throw new RequestError("The Supabase user ID is invalid.", 400)
   }
+  const submissionId = getText(body, "submissionId", 36, true)
+  if (!userIdPattern.test(submissionId)) {
+    throw new RequestError("The submission ID is invalid.", 400)
+  }
+  const files = getStoragePaths(body, userId)
 
   const dateOfBirth = getText(body, "dateOfBirth", 30, true)
   const parsedBirthDate = new Date(`${dateOfBirth}T00:00:00.000Z`)
@@ -943,7 +716,7 @@ async function submitRegistration(body: Record<string, unknown>) {
   }
 
   const values = [
-    randomUUID(),
+    submissionId,
     new Date().toISOString(),
     fullName,
     getText(body, "preferredName", 120),
@@ -979,37 +752,10 @@ async function submitRegistration(body: Record<string, unknown>) {
     applicantDeclaration,
     getText(body, "signature", 200, true),
     consentDate,
-    "",
+    userId,
   ]
 
-  return appendRegistrationRow(values, config, folder.id)
-}
-
-async function deleteUploadedFiles(body: Record<string, unknown>) {
-  const config = getConfiguration()
-  const ids = body.fileIds
-  const folderId = getText(body, "folderId", 256, true)
-  if (
-    !Array.isArray(ids) ||
-    ids.length > 3 ||
-    !ids.every((id) => typeof id === "string" && /^[\w-]{10,}$/.test(id))
-  ) {
-    throw new RequestError("The uploaded file list is invalid.", 400)
-  }
-
-  const folder = await verifySubmissionFolder(folderId, config.folderId)
-  for (const id of ids) {
-    const file = await verifyUploadedFile(id, folder.id)
-    await googleFetch(
-      `/drive/v3/files/${encodeURIComponent(file.id!)}?supportsAllDrives=true`,
-      { method: "DELETE" }
-    )
-  }
-  await googleFetch(
-    `/drive/v3/files/${encodeURIComponent(folder.id)}?supportsAllDrives=true`,
-    { method: "DELETE" }
-  )
-  return { deleted: ids.length, folderDeleted: true }
+  return appendRegistrationRow(values, config)
 }
 
 export default async function handler(
@@ -1033,11 +779,7 @@ export default async function handler(
     const body = getRequestBody(request)
     const knownActions = [
       "verify-human",
-      "create-submission-folder",
-      "start-upload",
-      "upload-chunk",
       "submit",
-      "cleanup",
     ]
     action =
       typeof body.action === "string" && knownActions.includes(body.action)
@@ -1049,25 +791,9 @@ export default async function handler(
       case "verify-human":
         result = await verifyHuman(body, request, config, origin)
         break
-      case "create-submission-folder":
-        requirePermit(body, config.permitSecret, origin)
-        result = await createSubmissionFolder()
-        break
-      case "start-upload":
-        requirePermit(body, config.permitSecret, origin)
-        result = await startUpload(body)
-        break
-      case "upload-chunk":
-        requirePermit(body, config.permitSecret, origin)
-        result = await uploadChunk(body)
-        break
       case "submit":
         requirePermit(body, config.permitSecret, origin)
         result = await submitRegistration(body)
-        break
-      case "cleanup":
-        requirePermit(body, config.permitSecret, origin)
-        result = await deleteUploadedFiles(body)
         break
       default:
         throw new RequestError("The registration action is invalid.", 400)
