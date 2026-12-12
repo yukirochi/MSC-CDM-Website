@@ -39,8 +39,10 @@ const guidelines = [
 
 function MembershipGuidelinesPage({
   onJoinClick,
+  isAuthenticated,
 }: {
   onJoinClick: () => void
+  isAuthenticated: boolean
 }) {
   return (
     <PageShell
@@ -71,12 +73,14 @@ function MembershipGuidelinesPage({
               by introducing yourself and choosing an event that sounds fun.
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <Button onClick={onJoinClick}>
-              Join the community
-              <ArrowRight aria-hidden="true" />
-            </Button>
-          </CardContent>
+          {!isAuthenticated && (
+            <CardContent>
+              <Button onClick={onJoinClick}>
+                Join the community
+                <ArrowRight aria-hidden="true" />
+              </Button>
+            </CardContent>
+          )}
         </Card>
       </div>
     </PageShell>

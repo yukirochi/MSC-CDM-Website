@@ -1,9 +1,18 @@
 import CommunityProjectsPage from "@/pages/Projects/CommunityProjectsPage"
-import UploadProjectPage from "@/pages/Projects/UploadProjectPage"
 
-function ProjectsPage({ page }: { page: string }) {
-  if (page === "Upload Project") return <UploadProjectPage />
-  return <CommunityProjectsPage />
+function ProjectsPage({
+  isAuthenticated,
+  onLoginClick,
+}: {
+  isAuthenticated: boolean
+  onLoginClick: () => void
+}) {
+  return (
+    <CommunityProjectsPage
+      isAuthenticated={isAuthenticated}
+      onLoginClick={onLoginClick}
+    />
+  )
 }
 
 export default ProjectsPage

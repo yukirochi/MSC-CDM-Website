@@ -7,11 +7,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import blankAvatar from "@/assets/blank-avatar-placeholder-icon-vector-30257190.avif"
 import logo from "@/assets/logo/a373d43f-61d3-4ecb-b6ae-4bef2e3d252f-removebg-preview.png"
 import { fetchTeamMembers, type TeamMember } from "@/lib/team-sheet"
 import { PageShell, SectionTitle } from "@/pages/PageShell"
-
-const photoGradient = "from-sky-500/40 via-orange-400/20 to-transparent"
 
 function OurTeamPage() {
   const [team, setTeam] = useState<TeamMember[]>([])
@@ -98,28 +97,11 @@ function OurTeamPage() {
               className="group relative gap-0 overflow-hidden border-border/70 py-0 shadow-sm transition-shadow duration-300 hover:border-yellow-400 hover:shadow-md before:pointer-events-none before:absolute before:inset-0 before:z-10 before:scale-[0.98] before:rounded-xl before:border-2 before:border-yellow-400 before:opacity-0 before:transition-all before:duration-300 before:content-[''] hover:before:scale-100 hover:before:opacity-100"
             >
               <div className="relative aspect-square w-full overflow-hidden bg-muted">
-                {member.imageUrl ? (
-                  <img
-                    src={member.imageUrl}
-                    alt={`${member.name}, ${member.position}`}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
-                  />
-                ) : (
-                  <div
-                    aria-hidden="true"
-                    className="flex size-full items-center justify-center text-muted-foreground"
-                  >
-                    <UsersRound className="size-12" />
-                  </div>
-                )}
-                {member.imageUrl && (
-                  <div
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute inset-x-0 bottom-0 h-3/5 bg-gradient-to-t ${photoGradient}`}
-                  />
-                )}
+                <img
+                  src={blankAvatar}
+                  alt={`${member.name} profile placeholder`}
+                  className="size-full object-contain p-8"
+                />
               </div>
               <CardHeader className="gap-1.5 p-4">
                 <div className="flex items-start justify-between gap-3">

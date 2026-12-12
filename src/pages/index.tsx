@@ -8,11 +8,15 @@ import AdminUsersPage from "@/pages/AdminUsersPage"
 
 function PagesRouter({
   page,
+  isAuthenticated,
   onJoinClick,
+  onLoginClick,
   onOpenUserManagement,
 }: {
   page: string
+  isAuthenticated: boolean
   onJoinClick: () => void
+  onLoginClick: () => void
   onOpenUserManagement: () => void
 }) {
   if (page === "Login" || page === "Profile") {
@@ -20,7 +24,13 @@ function PagesRouter({
   }
   if (page === "Admin User Management") return <AdminUsersPage />
   if (page === "Join the Community" || page === "Membership Guidelines") {
-    return <RegistrationPage page={page} onJoinClick={onJoinClick} />
+    return (
+      <RegistrationPage
+        page={page}
+        isAuthenticated={isAuthenticated}
+        onJoinClick={onJoinClick}
+      />
+    )
   }
   if (page === "Latest News" || page === "Announcements") {
     return <NewsPage page={page} />
@@ -28,8 +38,13 @@ function PagesRouter({
   if (page === "Upcoming Events" || page === "Event Calendar") {
     return <EventsPage page={page} />
   }
-  if (page === "Community Projects" || page === "Upload Project") {
-    return <ProjectsPage page={page} />
+  if (page === "Community Projects") {
+    return (
+      <ProjectsPage
+        isAuthenticated={isAuthenticated}
+        onLoginClick={onLoginClick}
+      />
+    )
   }
   return <MorePages page={page} />
 }

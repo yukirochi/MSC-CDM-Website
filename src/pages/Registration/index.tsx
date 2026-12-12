@@ -3,13 +3,20 @@ import MembershipGuidelinesPage from "@/pages/Registration/MembershipGuidelinesP
 
 function RegistrationPage({
   page,
+  isAuthenticated,
   onJoinClick,
 }: {
   page: string
+  isAuthenticated: boolean
   onJoinClick: () => void
 }) {
   if (page === "Join the Community") return <JoinCommunityPage />
-  return <MembershipGuidelinesPage onJoinClick={onJoinClick} />
+  return (
+    <MembershipGuidelinesPage
+      onJoinClick={onJoinClick}
+      isAuthenticated={isAuthenticated}
+    />
+  )
 }
 
 export default RegistrationPage

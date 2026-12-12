@@ -11,9 +11,11 @@ const facebookPageUrl =
 function HomePage({
   onJoinClick,
   isAdmin,
+  isAuthenticated,
 }: {
   onJoinClick: () => void
   isAdmin: boolean
+  isAuthenticated: boolean
 }) {
   const [isSliderManagerOpen, setIsSliderManagerOpen] = useState(false)
   const [sliderRefreshKey, setSliderRefreshKey] = useState(0)
@@ -54,10 +56,12 @@ function HomePage({
                 <ExternalLink aria-hidden="true" />
               </a>
             </Button>
-            <Button onClick={onJoinClick}>
-              Join the community
-              <ArrowRight aria-hidden="true" />
-            </Button>
+            {!isAuthenticated && (
+              <Button onClick={onJoinClick}>
+                Join the community
+                <ArrowRight aria-hidden="true" />
+              </Button>
+            )}
           </div>
         </div>
       </section>

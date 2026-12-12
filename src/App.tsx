@@ -23,7 +23,7 @@ const navigationGroups = [
     items: ["Join the Community", "Membership Guidelines"],
   },
   { label: "Events", items: ["Upcoming Events", "Event Calendar"] },
-  { label: "Projects", items: ["Community Projects", "Upload Project"] },
+  { label: "Projects", items: ["Community Projects"] },
   {
     label: "More",
     items: [
@@ -55,7 +55,6 @@ const pageRoutes: Array<[AppPage, string]> = [
   ["Upcoming Events", "/events/upcoming-events"],
   ["Event Calendar", "/events/event-calendar"],
   ["Community Projects", "/projects/community-projects"],
-  ["Upload Project", "/projects/upload-project"],
   ["About the Community", "/more/about-the-community"],
   ["Our Team", "/more/our-team"],
   ["Resources", "/more/resources"],
@@ -68,7 +67,8 @@ const pageRoutes: Array<[AppPage, string]> = [
 function getPageFromPath(pathname: string): AppPage {
   const normalizedPath = pathname.replace(/\/+$/, "").toLowerCase() || "/"
   return (
-    pageRoutes.find(([, route]) => route === normalizedPath)?.[0] ?? "Home"
+    pageRoutes.find(([, route]) => route === normalizedPath)?.[0] ??
+    (normalizedPath === "/projects/upload-project" ? "Community Projects" : "Home")
   )
 }
 
@@ -384,11 +384,14 @@ function App() {
         <HomePage
           onJoinClick={() => navigateToPage("Join the Community")}
           isAdmin={isAdmin}
+          isAuthenticated={isAuthenticated}
         />
       ) : (
         <PagesRouter
           page={page}
+          isAuthenticated={isAuthenticated}
           onJoinClick={() => navigateToPage("Join the Community")}
+          onLoginClick={() => navigateToPage("Login")}
           onOpenUserManagement={() =>
             navigateToPage("Admin User Management")
           }

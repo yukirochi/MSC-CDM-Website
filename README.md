@@ -192,6 +192,350 @@ list. Administrators can request 10-minute signed links to each applicant's
 private CV, OVRF, and letter of intent. Applicants cannot log in as members
 until an administrator approves them.
 
+## Events, RSVPs, and QR check-in
+
+The Events and Event Calendar pages read the existing `public.events` and
+`public.event_rsvps` tables. Signed-in members can RSVP and cancel their own
+RSVPs. Visitors who are not approved members can RSVP by providing their name,
+course, year level, and student ID; a confirmed guest RSVP receives a QR ticket.
+Guest RSVP inserts and public attendance totals are handled server-side so guest
+details are not exposed through anonymous table reads. Guests should save or
+download their ticket because they cannot retrieve it through a member profile.
+Administrators create events and edit or delete events, and see RSVP, waitlist,
+and check-in totals on event cards. Deleting an event also deletes its RSVP and
+ticket records. Administrators can also use the organizer attendee list,
+scanner, or manual check-in to manage attendance. The server verifies admin
+access before event creation, attendee lookup, or check-in; both event APIs use
+the existing `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and
+`REGISTRATION_ALLOWED_ORIGIN` Vercel variables.
+
+Run this migration in the Supabase SQL Editor before deploying guest RSVPs. It
+allows null `member_id` values only when required guest details are present,
+requires an email for new guest RSVPs, and prevents duplicate active guest
+RSVPs for the same event and student ID. Guest student IDs must match
+`00-00000` (two digits, a hyphen, then five digits), and year level must be
+`1`, `2`, `3`, or `4`.
+
+```sql
+alter table public.event_rsvps
+  alter column member_id drop not null;
+
+alter table public.event_rsvps
+  add column if not exists guest_name text,
+  add column if not exists guest_email text,
+  add column if not exists guest_course text,
+  add column if not exists guest_year_level text,
+  add column if not exists guest_student_id text;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'event_rsvps_guest_details_required'
+      and conrelid = 'public.event_rsvps'::regclass
+  ) then
+    alter table public.event_rsvps
+      add constraint event_rsvps_guest_details_required
+      check (
+        member_id is not null
+        or (
+          guest_name is not null
+          and guest_course is not null
+          and guest_year_level is not null
+          and guest_student_id is not null
+        )
+      );
+  end if;
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'event_rsvps_guest_student_id_format'
+      and conrelid = 'public.event_rsvps'::regclass
+  ) then
+    alter table public.event_rsvps
+      add constraint event_rsvps_guest_student_id_format
+      check (
+        guest_student_id is null
+        or guest_student_id ~ '^[0-9]{2}-[0-9]{5}$'
+      );
+  end if;
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'event_rsvps_guest_year_level_range'
+      and conrelid = 'public.event_rsvps'::regclass
+  ) then
+    alter table public.event_rsvps
+      add constraint event_rsvps_guest_year_level_range
+      check (
+        guest_year_level is null
+        or guest_year_level in ('1', '2', '3', '4')
+      );
+  end if;
+end
+$$;
+
+alter table public.event_rsvps
+  drop constraint if exists event_rsvps_guest_email_required;
+
+alter table public.event_rsvps
+  add constraint event_rsvps_guest_email_required
+  check (member_id is not null or guest_email is not null)
+  not valid;
+
+create unique index if not exists event_rsvps_guest_active_student_id_unique
+  on public.event_rsvps (event_id, upper(guest_student_id))
+  where member_id is null
+    and guest_student_id is not null
+    and rsvp_status <> 'cancelled';
+```
+
+Keep anonymous insert and select access disabled on `public.event_rsvps`.
+Member RSVP policies can remain as-is; the guest endpoint uses the server-only
+service-role key and accepts only validated guest RSVP fields.
+
+The existing database policies should allow public event reads, authenticated
+members to read and manage only their own RSVP rows, and the service role to
+access both tables plus `users.members`. The frontend needs authenticated
+access to the signed-in member's `users.members.role` row for admin controls.
+No event tables are created by the application. Camera check-in requires a
+secure browser context (HTTPS, or localhost in development) and camera
+permission.
+
+## Community project uploads
+
+Community Projects shows active rows from `public.projects`; owners and admins
+can also see inactive rows. Member submissions are inserted after a required
+thumbnail is uploaded to the public `project_thumbnails` bucket. The public
+URL and Storage object ID are saved with the project when available. The work
+status is either `In development` or `Finished`; `is_active` controls
+visibility. Run this SQL in the Supabase SQL Editor to configure the policies
+and defaults required by the browser client:
+
+```sql
+insert into storage.buckets (id, name, public)
+values ('project_thumbnails', 'project_thumbnails', true)
+on conflict (id) do update
+set public = true;
+
+alter table public.projects enable row level security;
+update public.projects
+set status = 'In development'
+where status is null or status not in ('In development', 'Finished');
+alter table public.projects
+  alter column status set default 'In development',
+  alter column status set not null;
+update public.projects
+set is_active = true
+where is_active is null;
+alter table public.projects
+  alter column is_active set default true,
+  alter column is_active set not null;
+grant select on table public.projects to anon, authenticated;
+grant insert on table public.projects to authenticated;
+grant update on table public.projects to authenticated;
+grant delete on table public.projects to authenticated;
+grant usage on schema users to authenticated;
+grant select on table users.members to authenticated;
+revoke insert on table public.projects from anon;
+
+drop policy if exists projects_public_read on public.projects;
+drop policy if exists "Public projects are viewable by everyone"
+  on public.projects;
+create policy projects_public_read
+  on public.projects
+  for select
+  to anon
+  using (is_active = true);
+
+drop policy if exists projects_authenticated_read on public.projects;
+create policy projects_authenticated_read
+  on public.projects
+  for select
+  to authenticated
+  using (
+    is_active = true
+    or member_id = (select auth.uid())
+    or exists (
+      select 1
+      from users.members as member
+      where member.id = (select auth.uid())
+        and member.role = 'admin'
+    )
+  );
+
+drop policy if exists projects_authenticated_insert on public.projects;
+create policy projects_authenticated_insert
+  on public.projects
+  for insert
+  to authenticated
+  with check (true);
+
+drop policy if exists projects_member_update_own on public.projects;
+create policy projects_member_update_own
+  on public.projects
+  for update
+  to authenticated
+  using (member_id = (select auth.uid()))
+  with check (member_id = (select auth.uid()));
+
+drop policy if exists projects_member_delete_own_or_admin on public.projects;
+create policy projects_member_delete_own_or_admin
+  on public.projects
+  for delete
+  to authenticated
+  using (
+    member_id = (select auth.uid())
+    or exists (
+      select 1
+      from users.members as member
+      where member.id = (select auth.uid())
+        and member.role = 'admin'
+    )
+  );
+
+drop policy if exists project_thumbnails_member_upload on storage.objects;
+create policy project_thumbnails_member_upload
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'project_thumbnails'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+drop policy if exists project_thumbnails_member_cleanup on storage.objects;
+create policy project_thumbnails_member_cleanup
+  on storage.objects
+  for delete
+  to authenticated
+  using (
+    bucket_id = 'project_thumbnails'
+    and (
+      (storage.foldername(name))[1] = (select auth.uid())::text
+      or exists (
+        select 1
+        from users.members as member
+        where member.id = (select auth.uid())
+          and member.role = 'admin'
+      )
+    )
+  );
+```
+
+The upload path starts with the authenticated member UUID, so the Storage
+policies permit that member to upload and clean up their own thumbnail only.
+Public bucket visibility allows visitors to view thumbnails; it does not grant
+permission to upload. The UI also verifies the signed-in user has a matching
+`users.members` row before submitting and fills `uploader_name` from that
+member's `full_name`; `project_link` is stored as text. Members can update
+their own project rows; the UI only shows
+the edit action for posts whose `member_id` matches the signed-in member.
+Owners can toggle their projects between active and inactive; only active
+projects are visible to visitors, while owners and admins can see inactive
+posts.
+Owners can delete their own projects, and admins can delete any project.
+Replacing a thumbnail uploads the new file and updates the project first, then
+removes the previous object from Storage. Deleting a project removes its
+thumbnail after the row is deleted. If the database update fails, the new
+upload is removed instead. If a database operation fails, the form identifies
+the failed step.
+
+Project cards also let authenticated members star or unstar projects. Each
+member can have only one star per project; `public.projects.star` is maintained
+as the public count. Create the star table and policies with:
+
+```sql
+begin;
+
+create table if not exists public.project_stars (
+  project_id uuid not null
+    references public.projects(id) on delete cascade,
+  member_id uuid not null
+    references users.members(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (project_id, member_id)
+);
+
+update public.projects
+set star = 0
+where star is null;
+
+alter table public.projects
+  alter column star set default 0,
+  alter column star set not null;
+
+alter table public.project_stars enable row level security;
+grant select, insert, delete
+  on table public.project_stars to authenticated;
+
+drop policy if exists project_stars_read_own
+  on public.project_stars;
+create policy project_stars_read_own
+  on public.project_stars
+  for select
+  to authenticated
+  using (member_id = (select auth.uid()));
+
+drop policy if exists project_stars_insert_own
+  on public.project_stars;
+create policy project_stars_insert_own
+  on public.project_stars
+  for insert
+  to authenticated
+  with check (
+    member_id = (select auth.uid())
+    and exists (
+      select 1
+      from public.projects as project
+      where project.id = project_id
+        and project.is_active = true
+    )
+  );
+
+drop policy if exists project_stars_delete_own
+  on public.project_stars;
+create policy project_stars_delete_own
+  on public.project_stars
+  for delete
+  to authenticated
+  using (member_id = (select auth.uid()));
+
+create or replace function public.sync_project_star_count()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  if tg_op = 'INSERT' then
+    update public.projects
+    set star = coalesce(star, 0) + 1
+    where id = new.project_id;
+    return new;
+  end if;
+
+  update public.projects
+  set star = greatest(coalesce(star, 0) - 1, 0)
+  where id = old.project_id;
+  return old;
+end;
+$function$;
+
+revoke all on function public.sync_project_star_count()
+  from public, anon, authenticated;
+
+drop trigger if exists project_stars_sync_count
+  on public.project_stars;
+create trigger project_stars_sync_count
+  after insert or delete on public.project_stars
+  for each row
+  execute function public.sync_project_star_count();
+
+commit;
+```
+
 ## Lobby slider management
 
 An administrator sees **Manage slider** on the lobby carousel. The lobby reads
