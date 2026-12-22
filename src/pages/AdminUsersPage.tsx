@@ -58,7 +58,29 @@ type FeedbackEntry = {
   created_at: string
 }
 
-type AdminSection = "members" | "feedback" | "pending"
+type PendingAdminEntry = {
+  id: string
+  full_name: string
+  student_id: string
+  email: string
+  role: "pending_admin"
+  created_at: string
+}
+
+type AdminAccountEntry = {
+  id: string
+  full_name: string
+  student_id: string
+  email: string
+  created_at: string
+}
+
+type AdminSection =
+  | "members"
+  | "admins"
+  | "feedback"
+  | "pending"
+  | "pending-admins"
 
 type ApplicationFileKey = "cv" | "ovrf" | "letter"
 
@@ -133,6 +155,29 @@ function isFeedbackEntry(value: unknown): value is FeedbackEntry {
   )
 }
 
+function isPendingAdminEntry(value: unknown): value is PendingAdminEntry {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.id === "string" &&
+    typeof value.full_name === "string" &&
+    typeof value.student_id === "string" &&
+    typeof value.email === "string" &&
+    value.role === "pending_admin" &&
+    typeof value.created_at === "string"
+  )
+}
+
+function isAdminAccountEntry(value: unknown): value is AdminAccountEntry {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.id === "string" &&
+    typeof value.full_name === "string" &&
+    typeof value.student_id === "string" &&
+    typeof value.email === "string" &&
+    typeof value.created_at === "string"
+  )
+}
+
 async function sendFeedbackAdminRequest(): Promise<Record<string, unknown>> {
   const { data, error } = await getSupabaseClient().auth.getSession()
   if (error) throw error
@@ -168,6 +213,9 @@ async function sendAdminRequest(
   action:
     | "list-applications"
     | "list-members"
+    | "list-pending-admins"
+    | "list-admins"
+    | "approve-pending-admin"
     | "promote-member"
     | "demote-member"
     | "approve-application"
@@ -249,6 +297,27 @@ function parseFeedbacks(result: Record<string, unknown>) {
   return result.feedbacks
 }
 
+function parsePendingAdmins(result: Record<string, unknown>) {
+  if (
+    !Array.isArray(result.pendingAdmins) ||
+    !result.pendingAdmins.every(isPendingAdminEntry)
+  ) {
+    throw new Error(
+      "The user management service returned invalid pending administrators."
+    )
+  }
+  return result.pendingAdmins
+}
+
+function parseAdmins(result: Record<string, unknown>) {
+  if (!Array.isArray(result.admins) || !result.admins.every(isAdminAccountEntry)) {
+    throw new Error(
+      "The user management service returned invalid administrator accounts."
+    )
+  }
+  return result.admins
+}
+
 function getErrorMessage(error: unknown) {
   return error instanceof Error
     ? error.message
@@ -262,16 +331,25 @@ function AdminUsersPage() {
   const [members, setMembers] = useState<MemberDirectoryEntry[]>([])
   const [canManageAdmins, setCanManageAdmins] = useState(false)
   const [feedbacks, setFeedbacks] = useState<FeedbackEntry[]>([])
+  const [pendingAdmins, setPendingAdmins] = useState<PendingAdminEntry[]>([])
+  const [admins, setAdmins] = useState<AdminAccountEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isMembersLoading, setIsMembersLoading] = useState(true)
   const [isFeedbacksLoading, setIsFeedbacksLoading] = useState(true)
+  const [isPendingAdminsLoading, setIsPendingAdminsLoading] = useState(true)
+  const [isAdminsLoading, setIsAdminsLoading] = useState(false)
   const [approvingId, setApprovingId] = useState("")
   const [promotingId, setPromotingId] = useState("")
+  const [approvingPendingAdminId, setApprovingPendingAdminId] =
+    useState("")
   const [openingFileKey, setOpeningFileKey] = useState("")
   const [documentUrls, setDocumentUrls] = useState<Record<string, string>>({})
   const [errorMessage, setErrorMessage] = useState("")
   const [membersErrorMessage, setMembersErrorMessage] = useState("")
   const [feedbacksErrorMessage, setFeedbacksErrorMessage] = useState("")
+  const [pendingAdminsErrorMessage, setPendingAdminsErrorMessage] =
+    useState("")
+  const [adminsErrorMessage, setAdminsErrorMessage] = useState("")
   const [statusMessage, setStatusMessage] = useState("")
 
   function exitSuperAccount() {
@@ -336,6 +414,63 @@ function AdminUsersPage() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!canManageAdmins) {
+      setPendingAdmins([])
+      setPendingAdminsErrorMessage("")
+      setIsPendingAdminsLoading(false)
+      return
+    }
+
+    let active = true
+    setIsPendingAdminsLoading(true)
+    void sendAdminRequest("list-pending-admins")
+      .then(parsePendingAdmins)
+      .then((entries) => {
+        if (active) setPendingAdmins(entries)
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setPendingAdminsErrorMessage(getErrorMessage(error))
+        }
+      })
+      .finally(() => {
+        if (active) setIsPendingAdminsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [canManageAdmins])
+
+  useEffect(() => {
+    if (!canManageAdmins || activeSection !== "admins") {
+      if (!canManageAdmins) {
+        setAdmins([])
+        setAdminsErrorMessage("")
+        setIsAdminsLoading(false)
+      }
+      return
+    }
+
+    let active = true
+    setIsAdminsLoading(true)
+    setAdminsErrorMessage("")
+    void sendAdminRequest("list-admins")
+      .then(parseAdmins)
+      .then((entries) => {
+        if (active) setAdmins(entries)
+      })
+      .catch((error: unknown) => {
+        if (active) setAdminsErrorMessage(getErrorMessage(error))
+      })
+      .finally(() => {
+        if (active) setIsAdminsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [activeSection, canManageAdmins])
 
   async function approveApplication(application: RegistrationApplication) {
     setApprovingId(application.submission_id)
@@ -404,6 +539,61 @@ function AdminUsersPage() {
     }
   }
 
+  async function demoteAdmin(admin: AdminAccountEntry) {
+    setPromotingId(admin.id)
+    setAdminsErrorMessage("")
+    setStatusMessage("")
+    try {
+      await sendAdminRequest("demote-member", undefined, admin.id)
+      setAdmins((current) => current.filter((item) => item.id !== admin.id))
+      setMembers((current) => {
+        const existingMember = current.find((item) => item.id === admin.id)
+        if (existingMember) {
+          return current.map((item) =>
+            item.id === admin.id ? { ...item, role: "member" } : item
+          )
+        }
+        return [
+          ...current,
+          {
+            id: admin.id,
+            full_name: admin.full_name,
+            email: admin.email,
+            course: "",
+            year: "",
+            role: "member" as const,
+          },
+        ].sort((left, right) => left.full_name.localeCompare(right.full_name))
+      })
+      setStatusMessage(`${admin.full_name} was demoted to member.`)
+    } catch (error) {
+      setAdminsErrorMessage(getErrorMessage(error))
+    } finally {
+      setPromotingId("")
+    }
+  }
+
+  async function approvePendingAdmin(member: PendingAdminEntry) {
+    setApprovingPendingAdminId(member.id)
+    setPendingAdminsErrorMessage("")
+    setStatusMessage("")
+    try {
+      await sendAdminRequest(
+        "approve-pending-admin",
+        undefined,
+        member.id
+      )
+      setPendingAdmins((current) =>
+        current.filter((item) => item.id !== member.id)
+      )
+      setStatusMessage(`${member.full_name} was approved as an administrator.`)
+    } catch (error) {
+      setPendingAdminsErrorMessage(getErrorMessage(error))
+    } finally {
+      setApprovingPendingAdminId("")
+    }
+  }
+
   async function prepareApplicationFile(
     application: RegistrationApplication,
     file: { key: ApplicationFileKey; label: string }
@@ -467,6 +657,12 @@ function AdminUsersPage() {
           {([
             ["pending", "Pending applications"],
             ["members", "Member directory"],
+            ...(canManageAdmins
+              ? [
+                  ["admins", "Administrators"] as const,
+                  ["pending-admins", "Pending admins"] as const,
+                ]
+              : []),
             ["feedback", "Feedback"],
           ] as const).map(([section, label]) => (
             <Button
@@ -574,6 +770,134 @@ function AdminUsersPage() {
               </div>
             )}
           </CardContent>
+          </Card>
+        )}
+
+        {activeSection === "pending-admins" && canManageAdmins && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Pending administrator accounts</CardTitle>
+              <CardDescription>
+                Review administrator accounts created through the restricted
+                registration page.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {isPendingAdminsLoading ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  Loading pending administrator accounts…
+                </p>
+              ) : pendingAdminsErrorMessage ? (
+                <p className="text-sm text-destructive" role="alert">
+                  {pendingAdminsErrorMessage}
+                </p>
+              ) : pendingAdmins.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  There are no pending administrator accounts.
+                </p>
+              ) : (
+                <div className="grid gap-3">
+                  {pendingAdmins.map((member) => (
+                    <div
+                      key={member.id}
+                      className="flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <p className="font-medium">{member.full_name}</p>
+                        <p className="break-all text-sm text-muted-foreground">
+                          {member.email} · Student ID: {member.student_id}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Requested{" "}
+                          {new Date(member.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={Boolean(approvingPendingAdminId)}
+                        onClick={() => void approvePendingAdmin(member)}
+                      >
+                        {approvingPendingAdminId === member.id
+                          ? "Approving…"
+                          : "Approve administrator"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {activeSection === "admins" && canManageAdmins && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Administrator accounts</CardTitle>
+              <CardDescription>
+                Current administrator accounts, excluding the super account.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {isAdminsLoading ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  Loading administrators…
+                </p>
+              ) : adminsErrorMessage ? (
+                <p className="text-sm text-destructive" role="alert">
+                  {adminsErrorMessage}
+                </p>
+              ) : admins.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  There are no administrator accounts.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Name</th>
+                        <th className="px-3 py-2 font-medium">Email</th>
+                        <th className="px-3 py-2 font-medium">Student ID</th>
+                        <th className="px-3 py-2 font-medium">Added</th>
+                        <th className="px-3 py-2 font-medium">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {admins.map((admin) => (
+                        <tr key={admin.id} className="border-b last:border-0">
+                          <td className="px-3 py-3 font-medium">
+                            {admin.full_name}
+                          </td>
+                          <td className="break-all px-3 py-3 text-muted-foreground">
+                            {admin.email}
+                          </td>
+                          <td className="px-3 py-3 text-muted-foreground">
+                            {admin.student_id}
+                          </td>
+                          <td className="px-3 py-3 text-muted-foreground">
+                            {new Date(admin.created_at).toLocaleDateString()}
+                          </td>
+                          <td className="px-3 py-3">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={Boolean(promotingId)}
+                              onClick={() => void demoteAdmin(admin)}
+                            >
+                              {promotingId === admin.id
+                                ? "Demoting…"
+                                : "Demote to member"}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
           </Card>
         )}
 
