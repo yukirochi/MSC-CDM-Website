@@ -677,6 +677,18 @@ async function createApplicantAccount(
     throw new RequestError("Password must be no longer than 72 bytes.", 400)
   }
 
+  const userId = await createSupabaseAuthUser(email, password, config)
+  return {
+    userId,
+    applicationPermit: createApplicationPermit(userId, submissionId),
+  }
+}
+
+async function createSupabaseAuthUser(
+  email: string,
+  password: string,
+  config: SupabaseConfiguration
+) {
   const signupResponse = await fetch(`${config.url}/auth/v1/signup`, {
     method: "POST",
     headers: {
@@ -693,18 +705,18 @@ async function createApplicantAccount(
       signupResponse.status < 500 ? signupResponse.status : 502
     )
   }
-
-  const userId = getAuthUserId(signupPayload)
-  return {
-    userId,
-    applicationPermit: createApplicationPermit(userId, submissionId),
-  }
+  return getAuthUserId(signupPayload)
 }
 
 async function createPendingAdminAccount(
   body: Record<string, unknown>,
   config: SupabaseConfiguration
 ) {
+  requireSupabasePrivacyApproval()
+  if (body.privacyConsent !== true) {
+    throw new RequestError("Privacy consent is required.", 400)
+  }
+
   const fullName = getText(body, "fullName", 200)
   const email = getText(body, "email", 320).toLowerCase()
   const studentId = getText(body, "studentId", 8)
@@ -728,31 +740,16 @@ async function createPendingAdminAccount(
     throw new RequestError("Password must be no longer than 72 bytes.", 400)
   }
 
-  const { data: authData, error: authError } =
-    await config.client.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-    })
-  if (authError || !authData.user) {
-    throw new RequestError(
-      authError?.message ??
-        "Supabase Auth could not create the administrator account.",
-      authError?.status && authError.status < 500 ? authError.status : 502
-    )
-  }
-
-  const userId = authData.user.id
-  const { error: memberError } = await config.client
-    .schema("users")
-    .from("members")
-    .insert({
-      id: userId,
-      full_name: fullName,
-      student_id: studentId,
-      email,
-      role: "pending_admin",
-    })
+  const userId = await createSupabaseAuthUser(email, password, config)
+  const { error: memberError } = await config.client.rpc(
+    "create_pending_admin_profile",
+    {
+      p_user_id: userId,
+      p_full_name: fullName,
+      p_student_id: studentId,
+      p_email: email,
+    }
+  )
   if (memberError) {
     try {
       await deleteSupabaseUser(userId, config)
@@ -1188,7 +1185,6 @@ export default async function handler(
     const isAdminAction =
       body.action === "list-applications" ||
       body.action === "list-members" ||
-      body.action === "create-admin-account" ||
       body.action === "list-pending-admins" ||
       body.action === "list-admins" ||
       body.action === "approve-pending-admin" ||
@@ -1209,8 +1205,6 @@ export default async function handler(
       let result: unknown
       if (body.action === "list-applications") {
         result = await listPendingApplications(config, adminUserId)
-      } else if (body.action === "create-admin-account") {
-        result = await createPendingAdminAccount(body, config)
       } else if (body.action === "list-members") {
         result = await listMembers(config, hasSuperAccountAccess)
       } else if (body.action === "list-pending-admins") {
@@ -1272,7 +1266,9 @@ export default async function handler(
     config = getSupabaseConfiguration()
 
     let result: unknown
-    if (body.action === "create-applicant-account") {
+    if (body.action === "create-admin-account") {
+      result = await createPendingAdminAccount(body, config)
+    } else if (body.action === "create-applicant-account") {
       result = await createApplicantAccount(body, config)
     } else if (body.action === "create-upload-url") {
       result = await createUploadUrl(body, config)

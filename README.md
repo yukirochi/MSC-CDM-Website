@@ -193,11 +193,53 @@ private CV, OVRF, and letter of intent. Applicants cannot log in as members
 until an administrator approves them. Super-account users can also view the
 current administrator account list in User management.
 
-### Pending administrator approvals
+### Public administrator requests and approvals
 
-The hidden administrator-registration page creates accounts with the
-`pending_admin` role. Run this SQL once in the Supabase SQL Editor so the
-server can approve them without granting direct table-update access to
+Anyone with the administrator-request page link can submit a request. Supabase
+Auth handles signup and email verification according to the project's Auth
+settings. The request remains `pending_admin` and cannot use the site until a
+super account approves it.
+
+Run this SQL once in the Supabase SQL Editor. It lets the server insert only a
+pending administrator profile without granting direct insert access to
+`service_role`:
+
+```sql
+alter table users.members
+  add column if not exists privacy_consent_at timestamptz;
+
+create or replace function public.create_pending_admin_profile(
+  p_user_id uuid,
+  p_full_name text,
+  p_student_id text,
+  p_email text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  insert into users.members (
+    id, full_name, student_id, email, role, privacy_consent_at
+  )
+  values (
+    p_user_id, p_full_name, p_student_id, p_email, 'pending_admin', now()
+  );
+end;
+$function$;
+
+revoke all on function public.create_pending_admin_profile(
+  uuid, text, text, text
+) from public, anon, authenticated;
+grant execute on function public.create_pending_admin_profile(
+  uuid, text, text, text
+) to service_role;
+
+notify pgrst, 'reload schema';
+```
+
+Super-account approval uses a separate function, also restricted to
 `service_role`:
 
 ```sql
@@ -224,6 +266,8 @@ revoke all on function public.approve_pending_admin(uuid)
   from public, anon, authenticated;
 grant execute on function public.approve_pending_admin(uuid)
   to service_role;
+
+notify pgrst, 'reload schema';
 ```
 
 The API also requires super-account access before calling this function. The
