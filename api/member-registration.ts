@@ -701,6 +701,76 @@ async function createApplicantAccount(
   }
 }
 
+async function createPendingAdminAccount(
+  body: Record<string, unknown>,
+  config: SupabaseConfiguration
+) {
+  const fullName = getText(body, "fullName", 200)
+  const email = getText(body, "email", 320).toLowerCase()
+  const studentId = getText(body, "studentId", 8)
+  const password = body.password
+  if (typeof password !== "string" || password.length === 0) {
+    throw new RequestError("The password field is required.", 400)
+  }
+  if (password.length > 128) {
+    throw new RequestError("Password is too long.", 400)
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new RequestError("Enter a valid email address.", 400)
+  }
+  if (!/^\d{2}-\d{5}$/.test(studentId)) {
+    throw new RequestError("Enter a valid student ID in 00-00000 format.", 400)
+  }
+  if (password.length < 8) {
+    throw new RequestError("Password must be at least 8 characters.", 400)
+  }
+  if (Buffer.byteLength(password, "utf8") > 72) {
+    throw new RequestError("Password must be no longer than 72 bytes.", 400)
+  }
+
+  const { data: authData, error: authError } =
+    await config.client.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+    })
+  if (authError || !authData.user) {
+    throw new RequestError(
+      authError?.message ??
+        "Supabase Auth could not create the administrator account.",
+      authError?.status && authError.status < 500 ? authError.status : 502
+    )
+  }
+
+  const userId = authData.user.id
+  const { error: memberError } = await config.client
+    .schema("users")
+    .from("members")
+    .insert({
+      id: userId,
+      full_name: fullName,
+      student_id: studentId,
+      email,
+      role: "pending_admin",
+    })
+  if (memberError) {
+    try {
+      await deleteSupabaseUser(userId, config)
+    } catch {
+      throw new RequestError(
+        `The account was created, but its member profile could not be saved: ${memberError.message}`,
+        502
+      )
+    }
+    throw new RequestError(
+      `Could not save the administrator profile: ${memberError.message}`,
+      502
+    )
+  }
+
+  return { pendingAdmin: true }
+}
+
 async function listPendingApplications(
   config: SupabaseConfiguration,
   adminUserId: string
@@ -740,19 +810,11 @@ async function listMembers(
     )
   }
 
-  const memberIds = applications
-    .map((application) => application.user_id)
-    .filter((id): id is string => typeof id === "string")
-  if (memberIds.length === 0) {
-    return { canManageAdmins, members: [] }
-  }
-
   let membersQuery = config.client
     .schema("users")
     .from("members")
     .select("id,full_name,email,role")
-    .in("id", memberIds)
-    .neq("role", "super_account")
+    .in("role", ["member", "admin"])
     .order("full_name", { ascending: true })
   if (!canManageAdmins) {
     membersQuery = membersQuery.eq("role", "member")
@@ -808,6 +870,25 @@ async function changeMemberRole(
     )
   }
   const memberId = getBodyUserId(body)
+  if (targetRole === "member") {
+    const { error } = await config.client.rpc("demote_admin_to_member", {
+      p_member_id: memberId,
+    })
+    if (error) {
+      if (error.code === "P0002") {
+        throw new RequestError(
+          "This administrator was not found or is no longer an administrator.",
+          409
+        )
+      }
+      throw new RequestError(
+        `Could not change this member role: ${error.message}`,
+        502
+      )
+    }
+    return { changed: true }
+  }
+
   const { data: application, error: applicationError } = await config.client
     .schema("users")
     .from("registration_applications")
@@ -846,6 +927,61 @@ async function changeMemberRole(
     )
   }
   return { changed: true }
+}
+
+async function listPendingAdmins(config: SupabaseConfiguration) {
+  const { data, error } = await config.client
+    .schema("users")
+    .from("members")
+    .select("id,full_name,student_id,email,role,created_at")
+    .eq("role", "pending_admin")
+    .order("created_at", { ascending: false })
+  if (error) {
+    throw new RequestError(
+      `Could not load pending administrator accounts: ${error.message}`,
+      502
+    )
+  }
+  return { pendingAdmins: data }
+}
+
+async function listAdmins(config: SupabaseConfiguration) {
+  const { data, error } = await config.client
+    .schema("users")
+    .from("members")
+    .select("id,full_name,student_id,email,created_at")
+    .eq("role", "admin")
+    .order("full_name", { ascending: true })
+  if (error) {
+    throw new RequestError(
+      `Could not load administrator accounts: ${error.message}`,
+      502
+    )
+  }
+  return { admins: data }
+}
+
+async function approvePendingAdmin(
+  body: Record<string, unknown>,
+  config: SupabaseConfiguration
+) {
+  const memberId = getBodyUserId(body)
+  const { error } = await config.client.rpc("approve_pending_admin", {
+    p_member_id: memberId,
+  })
+  if (error) {
+    if (error.code === "P0002") {
+      throw new RequestError(
+        "The pending administrator account was not found.",
+        404
+      )
+    }
+    throw new RequestError(
+      `Could not approve this administrator account: ${error.message}`,
+      502
+    )
+  }
+  return { approved: true }
 }
 
 async function deleteMemberAccount(
@@ -1052,6 +1188,10 @@ export default async function handler(
     const isAdminAction =
       body.action === "list-applications" ||
       body.action === "list-members" ||
+      body.action === "create-admin-account" ||
+      body.action === "list-pending-admins" ||
+      body.action === "list-admins" ||
+      body.action === "approve-pending-admin" ||
       body.action === "promote-member" ||
       body.action === "demote-member" ||
       body.action === "approve-application" ||
@@ -1069,8 +1209,34 @@ export default async function handler(
       let result: unknown
       if (body.action === "list-applications") {
         result = await listPendingApplications(config, adminUserId)
+      } else if (body.action === "create-admin-account") {
+        result = await createPendingAdminAccount(body, config)
       } else if (body.action === "list-members") {
         result = await listMembers(config, hasSuperAccountAccess)
+      } else if (body.action === "list-pending-admins") {
+        if (!hasSuperAccountAccess) {
+          throw new RequestError(
+            "Super account access is required.",
+            403
+          )
+        }
+        result = await listPendingAdmins(config)
+      } else if (body.action === "list-admins") {
+        if (!hasSuperAccountAccess) {
+          throw new RequestError(
+            "Super account access is required.",
+            403
+          )
+        }
+        result = await listAdmins(config)
+      } else if (body.action === "approve-pending-admin") {
+        if (!hasSuperAccountAccess) {
+          throw new RequestError(
+            "Super account access is required.",
+            403
+          )
+        }
+        result = await approvePendingAdmin(body, config)
       } else if (body.action === "promote-member") {
         result = await changeMemberRole(
           body,

@@ -42,6 +42,7 @@ type AppPage =
   | "Reset Password"
   | "Profile"
   | "Admin User Management"
+  | "Hidden Admin Account Registration"
   | "Latest News"
   | "Announcements"
   | NavigationPage
@@ -53,6 +54,10 @@ const pageRoutes: Array<[AppPage, string]> = [
   ["Reset Password", "/reset-password"],
   ["Profile", "/profile"],
   ["Admin User Management", "/admin/users"],
+  [
+    "Hidden Admin Account Registration",
+    "/internal/admin-registration-7d29fb62c8c1",
+  ],
   ["Join the Community", "/registration/join-the-community"],
   ["Membership Guidelines", "/registration/membership-guidelines"],
   ["Upcoming Events", "/events/upcoming-events"],

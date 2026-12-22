@@ -190,7 +190,80 @@ Administrators can open **User management** from their profile to review and
 accept pending applications. Their own application is excluded from that
 list. Administrators can request 10-minute signed links to each applicant's
 private CV, OVRF, and letter of intent. Applicants cannot log in as members
-until an administrator approves them.
+until an administrator approves them. Super-account users can also view the
+current administrator account list in User management.
+
+### Pending administrator approvals
+
+The hidden administrator-registration page creates accounts with the
+`pending_admin` role. Run this SQL once in the Supabase SQL Editor so the
+server can approve them without granting direct table-update access to
+`service_role`:
+
+```sql
+create or replace function public.approve_pending_admin(p_member_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  update users.members
+  set role = 'admin'
+  where id = p_member_id
+    and role = 'pending_admin';
+
+  if not found then
+    raise exception 'Pending administrator account not found'
+      using errcode = 'P0002';
+  end if;
+end;
+$function$;
+
+revoke all on function public.approve_pending_admin(uuid)
+  from public, anon, authenticated;
+grant execute on function public.approve_pending_admin(uuid)
+  to service_role;
+```
+
+The API also requires super-account access before calling this function. The
+function only changes a `pending_admin` profile to `admin`; it does not grant
+the browser direct update permission on `users.members`.
+
+To allow super-account users to demote administrators, run this function in
+the Supabase SQL Editor as well:
+
+```sql
+create or replace function public.demote_admin_to_member(p_member_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  update users.members
+  set role = 'member'
+  where id = p_member_id
+    and role = 'admin';
+
+  if not found then
+    raise exception 'Administrator account not found'
+      using errcode = 'P0002';
+  end if;
+end;
+$function$;
+
+revoke all on function public.demote_admin_to_member(uuid)
+  from public, anon, authenticated;
+grant execute on function public.demote_admin_to_member(uuid)
+  to service_role;
+
+notify pgrst, 'reload schema';
+```
+
+Only the server-side service role can execute the function, and the API checks
+super-account access before calling it. It changes only `admin` profiles to
+`member`; it cannot demote the super account.
 
 ## Events, RSVPs, and QR check-in
 

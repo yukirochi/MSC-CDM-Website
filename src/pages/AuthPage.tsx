@@ -33,6 +33,11 @@ async function loadAuthenticatedMember(userId: string): Promise<MemberProfile> {
   if (error) {
     throw new Error(`Could not load your member profile: ${error.message}`)
   }
+  if (data?.role === "pending_admin") {
+    throw new Error(
+      "Your administrator account is awaiting super-account approval."
+    )
+  }
   if (
     !data ||
     typeof data.full_name !== "string" ||

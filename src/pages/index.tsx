@@ -7,6 +7,7 @@ import AuthPage from "@/pages/AuthPage"
 import AdminUsersPage from "@/pages/AdminUsersPage"
 import ForgotPasswordPage from "@/pages/ForgotPasswordPage"
 import ResetPasswordPage from "@/pages/ResetPasswordPage"
+import AdminAccountRegistrationPage from "@/pages/AdminAccountRegistrationPage"
 
 function PagesRouter({
   page,
@@ -38,6 +39,9 @@ function PagesRouter({
     return <ResetPasswordPage onBackToLogin={onLoginClick} />
   }
   if (page === "Admin User Management") return <AdminUsersPage />
+  if (page === "Hidden Admin Account Registration") {
+    return <AdminAccountRegistrationPage />
+  }
   if (page === "Join the Community" || page === "Membership Guidelines") {
     return (
       <RegistrationPage
