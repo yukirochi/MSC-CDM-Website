@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import {
   getAdminSupabaseConfiguration,
-  requireAdmin,
+  requireAdminRole,
   requireAdminOrigin,
 } from "./admin-auth.js"
+import { verifySuperAccountAccessToken } from "./super-account-access.js"
 import {
   authorizeMemberRegistration,
   createApplicationPermit,
@@ -722,6 +723,241 @@ async function listPendingApplications(
   return { applications: data }
 }
 
+async function listMembers(
+  config: SupabaseConfiguration,
+  canManageAdmins: boolean
+) {
+  const { data: applications, error: applicationsError } =
+    await config.client
+      .schema("users")
+      .from("registration_applications")
+      .select("user_id,program,year_level")
+      .eq("status", "approved")
+  if (applicationsError) {
+    throw new RequestError(
+      `Could not load approved member details: ${applicationsError.message}`,
+      502
+    )
+  }
+
+  const memberIds = applications
+    .map((application) => application.user_id)
+    .filter((id): id is string => typeof id === "string")
+  if (memberIds.length === 0) {
+    return { canManageAdmins, members: [] }
+  }
+
+  let membersQuery = config.client
+    .schema("users")
+    .from("members")
+    .select("id,full_name,email,role")
+    .in("id", memberIds)
+    .neq("role", "super_account")
+    .order("full_name", { ascending: true })
+  if (!canManageAdmins) {
+    membersQuery = membersQuery.eq("role", "member")
+  }
+  const { data: members, error: membersError } = await membersQuery
+  if (membersError) {
+    throw new RequestError(
+      `Could not load members: ${membersError.message}`,
+      502
+    )
+  }
+
+  const detailsByUserId = new Map(
+    applications.map((application) => [
+      application.user_id,
+      {
+        course:
+          typeof application.program === "string" ? application.program : "",
+        year:
+          typeof application.year_level === "string"
+            ? application.year_level
+            : "",
+      },
+    ])
+  )
+
+  return {
+    canManageAdmins,
+    members: members.map((member) => {
+      const details = detailsByUserId.get(member.id)
+      return {
+        id: member.id,
+        full_name: member.full_name,
+        email: member.email,
+        role: member.role,
+        course: details?.course ?? "",
+        year: details?.year ?? "",
+      }
+    }),
+  }
+}
+
+async function changeMemberRole(
+  body: Record<string, unknown>,
+  config: SupabaseConfiguration,
+  canManageAdmins: boolean,
+  targetRole: "admin" | "member"
+) {
+  if (!canManageAdmins) {
+    throw new RequestError(
+      "Only a super account can change administrator roles.",
+      403
+    )
+  }
+  const memberId = getBodyUserId(body)
+  const { data: application, error: applicationError } = await config.client
+    .schema("users")
+    .from("registration_applications")
+    .select("user_id")
+    .eq("user_id", memberId)
+    .eq("status", "approved")
+    .maybeSingle()
+  if (applicationError) {
+    throw new RequestError(
+      `Could not verify the member: ${applicationError.message}`,
+      502
+    )
+  }
+  if (!application) {
+    throw new RequestError("The approved member was not found.", 404)
+  }
+
+  const { data: member, error } = await config.client
+    .schema("users")
+    .from("members")
+    .update({ role: targetRole })
+    .eq("id", memberId)
+    .eq("role", targetRole === "admin" ? "member" : "admin")
+    .select("id")
+    .maybeSingle()
+  if (error) {
+    throw new RequestError(
+      `Could not change this member role: ${error.message}`,
+      502
+    )
+  }
+  if (!member) {
+    throw new RequestError(
+      "This member was not found or already has the requested role.",
+      409
+    )
+  }
+  return { changed: true }
+}
+
+async function deleteMemberAccount(
+  memberId: string,
+  config: SupabaseConfiguration
+) {
+  const { data: targetMember, error: targetError } = await config.client
+    .schema("users")
+    .from("members")
+    .select("role")
+    .eq("id", memberId)
+    .maybeSingle()
+  if (targetError) {
+    throw new RequestError(
+      `Could not verify the account: ${targetError.message}`,
+      502
+    )
+  }
+  if (!targetMember) {
+    throw new RequestError("The member account was not found.", 404)
+  }
+  if (targetMember.role !== "member") {
+    throw new RequestError(
+      "Only a regular member account can be deleted.",
+      403
+    )
+  }
+
+  const { data: projects, error: projectsError } = await config.client
+    .from("projects")
+    .select("id,thumbnail_object_id")
+    .eq("member_id", memberId)
+  if (projectsError) {
+    throw new RequestError(
+      `Could not load the account projects: ${projectsError.message}`,
+      502
+    )
+  }
+
+  const objectPaths = projects
+    .map((project) => project.thumbnail_object_id)
+    .filter(
+      (path): path is string =>
+        typeof path === "string" && path.trim().length > 0
+    )
+  if (objectPaths.length > 0) {
+    const { error: storageError } = await config.client.storage
+      .from("project_thumbnails")
+      .remove(objectPaths)
+    if (storageError) {
+      throw new RequestError(
+        `Could not remove the account project thumbnails: ${storageError.message}`,
+        502
+      )
+    }
+  }
+
+  const { error: projectDeleteError } = await config.client
+    .from("projects")
+    .delete()
+    .eq("member_id", memberId)
+  if (projectDeleteError) {
+    throw new RequestError(
+      `Could not delete the account projects: ${projectDeleteError.message}`,
+      502
+    )
+  }
+
+  const { error: authDeleteError } =
+    await config.client.auth.admin.deleteUser(memberId)
+  if (authDeleteError) {
+    throw new RequestError(
+      `Could not delete the account: ${authDeleteError.message}`,
+      502
+    )
+  }
+
+  const { error: memberDeleteError } = await config.client
+    .schema("users")
+    .from("members")
+    .delete()
+    .eq("id", memberId)
+  if (memberDeleteError) {
+    throw new RequestError(
+      `The authentication account was deleted, but its member row could not be removed: ${memberDeleteError.message}`,
+      502
+    )
+  }
+
+  return { deleted: true }
+}
+
+async function deleteOwnMemberAccount(
+  request: VercelRequest,
+  config: SupabaseConfiguration
+) {
+  const authorization = request.headers.authorization
+  const accessToken =
+    typeof authorization === "string" && authorization.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length).trim()
+      : ""
+  if (!accessToken) {
+    throw new RequestError("Sign in to delete your account.", 401)
+  }
+
+  const { data, error } = await config.client.auth.getUser(accessToken)
+  if (error || !data.user) {
+    throw new RequestError("Your session is invalid. Please sign in again.", 401)
+  }
+  return deleteMemberAccount(data.user.id, config)
+}
+
 async function createApplicationFileUrl(
   body: Record<string, unknown>,
   config: SupabaseConfiguration,
@@ -815,21 +1051,53 @@ export default async function handler(
       typeof body.action === "string" ? body.action.slice(0, 50) : "unknown"
     const isAdminAction =
       body.action === "list-applications" ||
+      body.action === "list-members" ||
+      body.action === "promote-member" ||
+      body.action === "demote-member" ||
       body.action === "approve-application" ||
       body.action === "create-application-file-url"
     let config: SupabaseConfiguration
     if (isAdminAction) {
       requireAdminOrigin(request)
       config = getSupabaseConfiguration()
-      const adminUserId = await requireAdmin(request, config.client)
+      const admin = await requireAdminRole(request, config.client)
+      const adminUserId = admin.id
+      const superAccountToken = body.superAccountToken
+      const hasSuperAccountAccess =
+        admin.role === "super_account" ||
+        verifySuperAccountAccessToken(superAccountToken, adminUserId)
       let result: unknown
       if (body.action === "list-applications") {
         result = await listPendingApplications(config, adminUserId)
+      } else if (body.action === "list-members") {
+        result = await listMembers(config, hasSuperAccountAccess)
+      } else if (body.action === "promote-member") {
+        result = await changeMemberRole(
+          body,
+          config,
+          hasSuperAccountAccess,
+          "admin"
+        )
+      } else if (body.action === "demote-member") {
+        result = await changeMemberRole(
+          body,
+          config,
+          hasSuperAccountAccess,
+          "member"
+        )
       } else if (body.action === "approve-application") {
         result = await approveApplication(body, config)
       } else {
         result = await createApplicationFileUrl(body, config, adminUserId)
       }
+      response.status(200).json(result)
+      return
+    }
+
+    if (body.action === "delete-own-account") {
+      requireAdminOrigin(request)
+      config = getSupabaseConfiguration()
+      const result = await deleteOwnMemberAccount(request, config)
       response.status(200).json(result)
       return
     }

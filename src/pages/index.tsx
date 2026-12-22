@@ -5,22 +5,37 @@ import ProjectsPage from "@/pages/Projects"
 import MorePages from "@/pages/More"
 import AuthPage from "@/pages/AuthPage"
 import AdminUsersPage from "@/pages/AdminUsersPage"
+import ForgotPasswordPage from "@/pages/ForgotPasswordPage"
+import ResetPasswordPage from "@/pages/ResetPasswordPage"
 
 function PagesRouter({
   page,
   isAuthenticated,
   onJoinClick,
   onLoginClick,
+  onForgotPasswordClick,
   onOpenUserManagement,
 }: {
   page: string
   isAuthenticated: boolean
   onJoinClick: () => void
   onLoginClick: () => void
+  onForgotPasswordClick: () => void
   onOpenUserManagement: () => void
 }) {
   if (page === "Login" || page === "Profile") {
-    return <AuthPage onOpenUserManagement={onOpenUserManagement} />
+    return (
+      <AuthPage
+        onOpenUserManagement={onOpenUserManagement}
+        onForgotPassword={onForgotPasswordClick}
+      />
+    )
+  }
+  if (page === "Forgot Password") {
+    return <ForgotPasswordPage onBackToLogin={onLoginClick} />
+  }
+  if (page === "Reset Password") {
+    return <ResetPasswordPage onBackToLogin={onLoginClick} />
   }
   if (page === "Admin User Management") return <AdminUsersPage />
   if (page === "Join the Community" || page === "Membership Guidelines") {

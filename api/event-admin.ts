@@ -241,12 +241,18 @@ async function listAttendees(body: RequestBody, client: SupabaseClient) {
     const { data: members, error: membersError } = await client
       .schema("users")
       .from("members")
-      .select("id,full_name,email,student_id")
+      .select("id,full_name,email,student_id,role")
       .in("id", memberIds)
     if (membersError) {
       throw new RequestError(`Could not load attendee details: ${membersError.message}`, 502)
     }
+    const hiddenMemberIds = new Set(
+      members
+        .filter((member) => member.role === "super_account")
+        .map((member) => member.id)
+    )
     for (const member of members) {
+      if (hiddenMemberIds.has(member.id)) continue
       membersById.set(member.id, {
         full_name: member.full_name,
         email: member.email,
@@ -257,7 +263,10 @@ async function listAttendees(body: RequestBody, client: SupabaseClient) {
     }
   }
 
-  const attendees = rsvps.map((rsvp) => {
+  const visibleRsvps = rsvps.filter(
+    (rsvp) => !rsvp.member_id || membersById.has(rsvp.member_id)
+  )
+  const attendees = visibleRsvps.map((rsvp) => {
     const member = rsvp.member_id
       ? membersById.get(rsvp.member_id)
       : undefined

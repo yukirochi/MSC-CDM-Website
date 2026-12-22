@@ -15,10 +15,54 @@ import { DemoSuccess, PageShell, SectionTitle } from "@/pages/PageShell"
 
 function ContactUsPage() {
   const [submitted, setSubmitted] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState("")
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setSubmitted(true)
+    setIsSubmitting(true)
+    setSubmitError("")
+    const form = event.currentTarget
+    const formData = new FormData(form)
+
+    try {
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: formData.get("name"),
+          email: formData.get("email"),
+          subject: formData.get("subject"),
+          message: formData.get("message"),
+        }),
+      })
+      const result: unknown = await response.json()
+      if (
+        !response.ok ||
+        typeof result !== "object" ||
+        result === null ||
+        !("saved" in result) ||
+        result.saved !== true
+      ) {
+        const message =
+          typeof result === "object" &&
+          result !== null &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : "Your message could not be saved."
+        throw new Error(message)
+      }
+      setSubmitted(true)
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : "Your message could not be saved."
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
@@ -38,9 +82,21 @@ function ContactUsPage() {
               </div>
               <CardTitle className="text-base">Community inbox</CardTitle>
               <CardDescription className="leading-6">
-                hello@msc-cdm.example
-                <br />
-                Sample contact details for this preview.
+                You can directly message us at{" "}
+                <a
+                  className="break-all text-primary underline underline-offset-4"
+                  href="mailto:microsoft.student.community.cdm@gmail.com"
+                >
+                  microsoft.student.community.cdm@gmail.com
+                </a>
+                {" "}or{" "}
+                <a
+                  className="break-all text-primary underline underline-offset-4"
+                  href="mailto:msc-cdm@outlook.com"
+                >
+                  msc-cdm@outlook.com
+                </a>
+                .
               </CardDescription>
             </CardHeader>
           </Card>
@@ -49,14 +105,14 @@ function ContactUsPage() {
           <CardHeader className="border-b px-6 py-6">
             <CardTitle>Send a message</CardTitle>
             <CardDescription>
-              Demo only—this form will not send or store your message.
+              Your message will be saved in the community feedback table.
             </CardDescription>
           </CardHeader>
           <CardContent className="px-6 py-6">
             {submitted ? (
               <DemoSuccess
-                title="Message ready"
-                message="Thanks for getting in touch. This is a local demo confirmation; nothing was sent."
+                title="Message sent"
+                message="Thanks for getting in touch. Your feedback was saved."
               />
             ) : (
               <form className="space-y-4" onSubmit={handleSubmit}>
@@ -78,8 +134,13 @@ function ContactUsPage() {
                   <Label htmlFor="contact-message">Message</Label>
                   <Textarea id="contact-message" name="message" required />
                 </div>
-                <Button type="submit">
-                  Prepare demo message
+                {submitError && (
+                  <p className="text-sm text-destructive" role="alert">
+                    {submitError}
+                  </p>
+                )}
+                <Button type="submit" disabled={isSubmitting}>
+                  {isSubmitting ? "Sending…" : "Send message"}
                   <ArrowRight aria-hidden="true" />
                 </Button>
               </form>

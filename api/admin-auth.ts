@@ -9,6 +9,8 @@ export type AdminSupabaseConfiguration = {
   client: SupabaseClient
 }
 
+export type AdminRole = "admin" | "super_account"
+
 export function getAdminSupabaseConfiguration(): AdminSupabaseConfiguration {
   const url = process.env.SUPABASE_URL?.replace(/\/+$/, "")
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -51,10 +53,10 @@ export function requireAdminOrigin(request: IncomingMessage) {
   }
 }
 
-export async function requireAdmin(
+export async function requireAdminRole(
   request: IncomingMessage,
   client: SupabaseClient
-): Promise<string> {
+): Promise<{ id: string; role: AdminRole }> {
   const authorization = request.headers.authorization
   const accessToken =
     typeof authorization === "string" && authorization.startsWith("Bearer ")
@@ -85,8 +87,15 @@ export async function requireAdmin(
   if (memberError) {
     throw new RequestError("Could not verify administrator access.", 502)
   }
-  if (member?.role !== "admin") {
+  if (member?.role !== "admin" && member?.role !== "super_account") {
     throw new RequestError("Administrator access is required.", 403)
   }
-  return authData.user.id
+  return { id: authData.user.id, role: member.role }
+}
+
+export async function requireAdmin(
+  request: IncomingMessage,
+  client: SupabaseClient
+): Promise<string> {
+  return (await requireAdminRole(request, client)).id
 }

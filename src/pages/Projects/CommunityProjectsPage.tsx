@@ -293,13 +293,17 @@ function CommunityProjectsPage({
           !member ||
           typeof member.id !== "string" ||
           typeof member.full_name !== "string" ||
-          (member.role !== "admin" && member.role !== "member")
+          (member.role !== "admin" &&
+            member.role !== "super_account" &&
+            member.role !== "member")
         ) {
           throw new Error("No member profile is linked to this account.")
         }
         if (active) {
           setCurrentMemberId(member.id)
-          setIsAdmin(member.role === "admin")
+          setIsAdmin(
+            member.role === "admin" || member.role === "super_account"
+          )
         }
       } catch (error) {
         if (active) setMemberProfileError(getErrorMessage(error))
@@ -587,13 +591,16 @@ function CommunityProjectsPage({
       if (
         !member ||
         typeof member.id !== "string" ||
-        (member.role !== "admin" && member.role !== "member")
+        (member.role !== "admin" &&
+          member.role !== "super_account" &&
+          member.role !== "member")
       ) {
         throw new Error("Your account is not linked to a community member profile.")
       }
 
       const isOwner = member.id === project.memberId
-      const isMemberAdmin = member.role === "admin"
+      const isMemberAdmin =
+        member.role === "admin" || member.role === "super_account"
       if (!isOwner && !isMemberAdmin) {
         throw new Error("You can only delete a project you uploaded.")
       }
@@ -723,8 +730,8 @@ function CommunityProjectsPage({
   return (
     <PageShell
       eyebrow="Projects"
-      title="Ideas in progress"
-      description="Explore what students are building and find a project that sparks your curiosity."
+      title="Community Projects"
+      description="See what members are building, or share your own."
       icon={FolderKanban}
     >
       {projectLoadError && (
