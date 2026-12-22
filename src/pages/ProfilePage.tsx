@@ -1,19 +1,21 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import {
   BadgeCheck,
-  CalendarDays,
   Download,
   IdCard,
+  KeyRound,
   LogOut,
-  MapPin,
   Mail,
   ShieldCheck,
   Ticket,
   UserRound,
+  XCircle,
 } from "lucide-react"
 import { QRCodeSVG } from "qrcode.react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import {
   Card,
   CardContent,
@@ -70,7 +72,7 @@ type ProfilePageProps = {
     full_name: string
     email: string
     student_id: string
-    role: "admin" | "member"
+    role: "admin" | "super_account" | "member"
   }
   isSigningOut: boolean
   onSignOut: () => void
@@ -154,6 +156,14 @@ function ProfilePage({
   const [isLoadingTickets, setIsLoadingTickets] = useState(true)
   const [ticketError, setTicketError] = useState("")
   const [ticketDownloadError, setTicketDownloadError] = useState("")
+  const [cancellingTicketId, setCancellingTicketId] = useState("")
+  const [showSuperAccountAccess, setShowSuperAccountAccess] = useState(false)
+  const [superAccountPassword, setSuperAccountPassword] = useState("")
+  const [isAccessingSuperAccount, setIsAccessingSuperAccount] =
+    useState(false)
+  const [superAccountError, setSuperAccountError] = useState("")
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false)
+  const [deleteAccountError, setDeleteAccountError] = useState("")
   const [projects, setProjects] = useState<ProfileProject[]>([])
   const [isLoadingProjects, setIsLoadingProjects] = useState(true)
   const [projectError, setProjectError] = useState("")
@@ -216,6 +226,171 @@ function ProfilePage({
     }
   }, [])
 
+  async function cancelTicket(ticket: ProfileTicket) {
+    setCancellingTicketId(ticket.id)
+    setTicketDownloadError("")
+    try {
+      const supabase = getSupabaseClient()
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession()
+      if (sessionError) throw sessionError
+      if (!sessionData.session) {
+        throw new Error("Sign in to cancel your RSVP.")
+      }
+
+      const response = await fetch("/api/event-rsvps", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: "cancel-member-rsvp",
+          rsvpId: ticket.id,
+        }),
+      })
+      const result: unknown = await response.json()
+      if (
+        !response.ok ||
+        typeof result !== "object" ||
+        result === null ||
+        !("cancelled" in result) ||
+        result.cancelled !== true
+      ) {
+        const message =
+          typeof result === "object" &&
+          result !== null &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : "Could not cancel your RSVP."
+        throw new Error(message)
+      }
+      setTickets((current) =>
+        current.filter((item) => item.id !== ticket.id)
+      )
+    } catch (error) {
+      setTicketDownloadError(
+        error instanceof Error ? error.message : "Could not cancel your RSVP."
+      )
+    } finally {
+      setCancellingTicketId("")
+    }
+  }
+
+    async function deleteOwnAccount() {
+      if (
+        !window.confirm(
+          "Delete your account and all of your projects? This cannot be undone."
+        )
+      ) {
+        return
+      }
+
+      setIsDeletingAccount(true)
+      setDeleteAccountError("")
+      try {
+        const supabase = getSupabaseClient()
+        const { data: sessionData, error: sessionError } =
+          await supabase.auth.getSession()
+        if (sessionError) throw sessionError
+        if (!sessionData.session) {
+          throw new Error("Sign in to delete your account.")
+        }
+
+        const response = await fetch("/api/member-registration", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${sessionData.session.access_token}`,
+          },
+          body: JSON.stringify({ action: "delete-own-account" }),
+        })
+        const result: unknown = await response.json()
+        if (
+          !response.ok ||
+          typeof result !== "object" ||
+          result === null ||
+          !("deleted" in result) ||
+          result.deleted !== true
+        ) {
+          const message =
+            typeof result === "object" &&
+            result !== null &&
+            "error" in result &&
+            typeof result.error === "string"
+              ? result.error
+              : "Your account could not be deleted."
+          throw new Error(message)
+        }
+        onSignOut()
+      } catch (error) {
+        setDeleteAccountError(
+          error instanceof Error
+            ? error.message
+            : "Your account could not be deleted."
+        )
+      } finally {
+        setIsDeletingAccount(false)
+      }
+    }
+
+    async function accessSuperAccount(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault()
+      setIsAccessingSuperAccount(true)
+      setSuperAccountError("")
+      try {
+        const supabase = getSupabaseClient()
+        const { data: sessionData, error: sessionError } =
+          await supabase.auth.getSession()
+        if (sessionError) throw sessionError
+        if (!sessionData.session) {
+          throw new Error("Sign in with your administrator account first.")
+        }
+
+        const response = await fetch("/api/super-account", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${sessionData.session.access_token}`,
+          },
+          body: JSON.stringify({ password: superAccountPassword }),
+        })
+        const result: unknown = await response.json()
+        if (
+          !response.ok ||
+          typeof result !== "object" ||
+          result === null ||
+          !("accessToken" in result) ||
+          typeof result.accessToken !== "string"
+        ) {
+          const message =
+            typeof result === "object" &&
+            result !== null &&
+            "error" in result &&
+            typeof result.error === "string"
+              ? result.error
+              : "Super account access failed."
+          throw new Error(message)
+        }
+
+        window.sessionStorage.setItem(
+          "msc-super-account-access",
+          result.accessToken
+        )
+        setSuperAccountPassword("")
+        onOpenUserManagement()
+      } catch (error) {
+        setSuperAccountError(
+          error instanceof Error
+            ? error.message
+            : "Super account access failed."
+        )
+      } finally {
+        setIsAccessingSuperAccount(false)
+      }
+    }
+
   useEffect(() => {
     let active = true
 
@@ -273,7 +448,7 @@ function ProfilePage({
     <PageShell
       eyebrow="Member Profile"
       title={`Welcome, ${firstName}`}
-      description="Your signed-in profile is connected to your Microsoft Student Community membership record."
+      description="Manage your profile, projects, and event tickets in one place."
       icon={UserRound}
       bannerTheme="brand-light"
     >
@@ -290,16 +465,18 @@ function ProfilePage({
                 </h2>
                 <Badge className="gap-1 bg-emerald-100 text-emerald-900 hover:bg-emerald-100">
                   <BadgeCheck aria-hidden="true" className="size-3.5" />
-                  {member.role === "admin" ? "Admin" : "Member"}
+                  {member.role === "admin" || member.role === "super_account"
+                    ? "Admin"
+                    : "Member"}
                 </Badge>
               </div>
               <p className="mt-2 text-sm text-muted-foreground">
-                {member.role === "admin"
+                {member.role === "admin" || member.role === "super_account"
                   ? "Your administrator account can review membership applications."
                   : "Your account details are managed securely by Supabase Auth."}
               </p>
             </div>
-            {member.role === "admin" && (
+            {(member.role === "admin" || member.role === "super_account") && (
               <Button type="button" onClick={onOpenUserManagement}>
                 <ShieldCheck aria-hidden="true" />
                 User management
@@ -316,6 +493,79 @@ function ProfilePage({
             </Button>
           </CardContent>
         </Card>
+
+        {member.role === "admin" && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <KeyRound aria-hidden="true" className="size-5" />
+                Access super account
+              </CardTitle>
+              <CardDescription>
+                Enter the super account password to unlock promote and demote
+                controls.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {!showSuperAccountAccess ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowSuperAccountAccess(true)}
+                >
+                  <KeyRound aria-hidden="true" />
+                  Access super account
+                </Button>
+              ) : (
+                <form
+                  className="max-w-md space-y-3"
+                  onSubmit={accessSuperAccount}
+                >
+                  <div className="space-y-2">
+                    <Label htmlFor="super-account-password">
+                      Super account password
+                    </Label>
+                    <Input
+                      id="super-account-password"
+                      type="password"
+                      autoComplete="off"
+                      value={superAccountPassword}
+                      onChange={(event) =>
+                        setSuperAccountPassword(event.currentTarget.value)
+                      }
+                      required
+                    />
+                  </div>
+                  {superAccountError && (
+                    <p className="text-sm text-destructive" role="alert">
+                      {superAccountError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="submit"
+                      disabled={isAccessingSuperAccount}
+                    >
+                      {isAccessingSuperAccount
+                        ? "Checking…"
+                        : "Unlock super account"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => {
+                        setShowSuperAccountAccess(false)
+                        setSuperAccountError("")
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <div className="grid gap-6 md:grid-cols-[1.4fr_0.8fr]">
           <Card>
@@ -352,6 +602,7 @@ function ProfilePage({
               </CardDescription>
             </CardHeader>
           </Card>
+
         </div>
 
         <Card>
@@ -469,71 +720,127 @@ function ProfilePage({
                 You don’t have any active event RSVPs yet.
               </p>
             ) : (
-              <div className="grid gap-4">
+              <div className="grid gap-4 lg:grid-cols-2">
                 {tickets.map((ticket) => {
                   const event = Array.isArray(ticket.event)
                     ? ticket.event[0]
                     : ticket.event
                   const eventTitle = event?.title ?? "Community event"
+                  const ticketReference = ticket.id.slice(0, 8).toUpperCase()
                   return (
-                    <div
-                      key={ticket.id}
-                      className="grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_auto] sm:items-center"
-                    >
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-semibold">{eventTitle}</h3>
-                          <Badge variant="outline">
-                            {event?.event_type ?? "Event"}
-                          </Badge>
-                          <Badge
-                            variant={
-                              ticket.checked_in
-                                ? "secondary"
-                                : ticket.rsvp_status === "confirmed"
-                                  ? "default"
-                                  : "outline"
-                            }
-                          >
-                            {ticket.checked_in
-                              ? "Checked in"
-                              : ticket.rsvp_status === "confirmed"
-                                ? "Confirmed ticket"
-                                : "Waitlisted"}
-                          </Badge>
-                        </div>
-                        {event && (
-                          <div className="grid gap-1 text-sm text-muted-foreground">
-                            <span className="inline-flex items-center gap-2">
-                              <CalendarDays aria-hidden="true" className="size-4" />
-                              {formatEventDate(event.start_time)}
-                            </span>
-                            {event.location && (
-                              <span className="inline-flex items-center gap-2">
-                                <MapPin aria-hidden="true" className="size-4" />
-                                {event.location}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {ticket.checked_in_at && (
-                          <p className="text-xs text-muted-foreground">
-                            Checked in {formatEventDate(ticket.checked_in_at)}
+                    <div key={ticket.id} className="mx-auto w-full max-w-[360px]">
+                      <div className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg">
+                        <div className="p-4 sm:p-5">
+                          <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
+                            Member
                           </p>
-                        )}
-                      </div>
-                      {ticket.rsvp_status === "confirmed" && (
-                        <div className="grid justify-items-center gap-2 sm:justify-items-end">
-                          <div className="rounded-lg border bg-white p-2">
-                            <QRCodeSVG
-                              id={`profile-ticket-${ticket.id}`}
-                              value={ticket.qr_token}
-                              size={144}
-                              level="H"
-                              includeMargin
-                              aria-label={`QR ticket for ${eventTitle}`}
-                            />
+                          <p className="mt-1 text-xl font-semibold tracking-tight">
+                            {member.full_name}
+                          </p>
+
+                          <div className="mt-5 flex items-start justify-between gap-4">
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
+                                Event
+                              </p>
+                              <h3 className="mt-1 text-lg font-semibold leading-tight">
+                                {eventTitle}
+                              </h3>
+                            </div>
+                            <Badge variant="outline" className="shrink-0">
+                              {event?.event_type ?? "Event"}
+                            </Badge>
                           </div>
+
+                          <div className="mt-5 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
+                            <div>
+                              <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
+                                Date & time
+                              </p>
+                              <p className="mt-1 text-sm font-medium">
+                                {event
+                                  ? formatEventDate(event.start_time)
+                                  : "Schedule unavailable"}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
+                                Location
+                              </p>
+                              <p className="mt-1 text-sm font-medium">
+                                {event?.location || "To be announced"}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="mt-5 grid grid-cols-3 gap-3 border-t border-slate-100 pt-5">
+                            <div>
+                              <p className="text-xs text-muted-foreground">
+                                Ticket ref
+                              </p>
+                              <p className="mt-1 text-sm font-semibold">
+                                {ticketReference}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-muted-foreground">
+                                Status
+                              </p>
+                              <p className="mt-1 text-sm font-semibold">
+                                {ticket.checked_in
+                                  ? "Checked in"
+                                  : ticket.rsvp_status === "confirmed"
+                                    ? "Confirmed"
+                                    : "Waitlisted"}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-muted-foreground">
+                                Ticket
+                              </p>
+                              <p className="mt-1 text-sm font-semibold">
+                                QR
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="relative border-t-2 border-dashed border-slate-200 px-5 py-6">
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-3 -top-3 size-6 rounded-full bg-slate-50"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="absolute -right-3 -top-3 size-6 rounded-full bg-slate-50"
+                          />
+                          {ticket.rsvp_status === "confirmed" ? (
+                            <div className="flex flex-col items-center">
+                              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                                <QRCodeSVG
+                                  id={`profile-ticket-${ticket.id}`}
+                                  value={ticket.qr_token}
+                                  size={144}
+                                  level="H"
+                                  includeMargin
+                                  aria-label={`QR ticket for ${eventTitle}`}
+                                />
+                              </div>
+                              <p className="mt-3 text-xs text-muted-foreground">
+                                Scan this QR code at event check-in
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="text-center text-sm text-muted-foreground">
+                              Your ticket is waitlisted. QR access will be available
+                              after confirmation.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap justify-center gap-2">
+                        {ticket.rsvp_status === "confirmed" && (
                           <Button
                             type="button"
                             variant="outline"
@@ -557,8 +864,20 @@ function ProfilePage({
                             <Download aria-hidden="true" />
                             Download ticket
                           </Button>
-                        </div>
-                      )}
+                        )}
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          disabled={Boolean(cancellingTicketId)}
+                          onClick={() => void cancelTicket(ticket)}
+                        >
+                          <XCircle aria-hidden="true" />
+                          {cancellingTicketId === ticket.id
+                            ? "Cancelling…"
+                            : "Cancel RSVP"}
+                        </Button>
+                      </div>
                     </div>
                   )
                 })}
@@ -566,6 +885,32 @@ function ProfilePage({
             )}
           </CardContent>
         </Card>
+
+        {member.role === "member" && (
+          <Card className="border-destructive/30">
+            <CardHeader>
+              <CardTitle className="text-destructive">Delete account</CardTitle>
+              <CardDescription>
+                Permanently delete your account and all projects you uploaded.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {deleteAccountError && (
+                <p className="mb-3 text-sm text-destructive" role="alert">
+                  {deleteAccountError}
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={isDeletingAccount}
+                onClick={() => void deleteOwnAccount()}
+              >
+                {isDeletingAccount ? "Deleting…" : "Delete my account"}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
       </div>
     </PageShell>
   )

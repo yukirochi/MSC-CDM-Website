@@ -29,7 +29,6 @@ const navigationGroups = [
     items: [
       "About the Community",
       "Our Team",
-      "Resources",
       "Frequently Asked Questions",
       "Contact Us",
     ],
@@ -39,6 +38,8 @@ type NavigationPage = (typeof navigationGroups)[number]["items"][number]
 type AppPage =
   | "Home"
   | "Login"
+  | "Forgot Password"
+  | "Reset Password"
   | "Profile"
   | "Admin User Management"
   | "Latest News"
@@ -48,6 +49,8 @@ type AppPage =
 const pageRoutes: Array<[AppPage, string]> = [
   ["Home", "/"],
   ["Login", "/login"],
+  ["Forgot Password", "/forgot-password"],
+  ["Reset Password", "/reset-password"],
   ["Profile", "/profile"],
   ["Admin User Management", "/admin/users"],
   ["Join the Community", "/registration/join-the-community"],
@@ -57,7 +60,6 @@ const pageRoutes: Array<[AppPage, string]> = [
   ["Community Projects", "/projects/community-projects"],
   ["About the Community", "/more/about-the-community"],
   ["Our Team", "/more/our-team"],
-  ["Resources", "/more/resources"],
   ["Frequently Asked Questions", "/more/frequently-asked-questions"],
   ["Contact Us", "/more/contact-us"],
   ["Latest News", "/news/latest-news"],
@@ -214,7 +216,11 @@ function App() {
           .eq("id", authUserId)
           .maybeSingle()
         if (error) throw error
-        if (active) setIsAdmin(data?.role === "admin")
+        if (active) {
+          setIsAdmin(
+            data?.role === "admin" || data?.role === "super_account"
+          )
+        }
       } catch (error) {
         if (active) {
           console.error(
@@ -392,6 +398,7 @@ function App() {
           isAuthenticated={isAuthenticated}
           onJoinClick={() => navigateToPage("Join the Community")}
           onLoginClick={() => navigateToPage("Login")}
+          onForgotPasswordClick={() => navigateToPage("Forgot Password")}
           onOpenUserManagement={() =>
             navigateToPage("Admin User Management")
           }

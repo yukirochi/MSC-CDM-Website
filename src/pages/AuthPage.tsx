@@ -18,7 +18,7 @@ type MemberProfile = {
   full_name: string
   email: string
   student_id: string
-  role: "admin" | "member"
+  role: "admin" | "super_account" | "member"
 }
 
 async function loadAuthenticatedMember(userId: string): Promise<MemberProfile> {
@@ -38,7 +38,9 @@ async function loadAuthenticatedMember(userId: string): Promise<MemberProfile> {
     typeof data.full_name !== "string" ||
     typeof data.email !== "string" ||
     typeof data.student_id !== "string" ||
-    (data.role !== "admin" && data.role !== "member")
+    (data.role !== "admin" &&
+      data.role !== "super_account" &&
+      data.role !== "member")
   ) {
     throw new Error("No complete member profile is linked to this account.")
   }
@@ -80,8 +82,10 @@ function getInitials(fullName: string): string {
 
 function AuthPage({
   onOpenUserManagement,
+  onForgotPassword,
 }: {
   onOpenUserManagement: () => void
+  onForgotPassword: () => void
 }) {
   const [member, setMember] = useState<MemberProfile | null>(null)
   const [message, setMessage] = useState("")
@@ -299,6 +303,14 @@ function AuthPage({
               >
                 {isSubmitting ? "Signing in…" : "Log in"}
                 {!isSubmitting && <ArrowRight aria-hidden="true" />}
+              </Button>
+              <Button
+                type="button"
+                variant="link"
+                className="h-auto w-full p-0 text-sm"
+                onClick={onForgotPassword}
+              >
+                Forgot password?
               </Button>
             </form>
           )}

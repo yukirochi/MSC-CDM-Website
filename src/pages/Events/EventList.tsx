@@ -135,6 +135,8 @@ const initialGuestRsvpForm: GuestRsvpForm = {
   studentId: "",
 }
 
+const descriptionPreviewLength = 180
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -342,6 +344,9 @@ function EventList({ calendar = false }: { calendar?: boolean }) {
   const [totalConfirmed, setTotalConfirmed] = useState(0)
   const [organizerError, setOrganizerError] = useState("")
   const [expandedRsvpEventId, setExpandedRsvpEventId] = useState("")
+  const [expandedDescriptions, setExpandedDescriptions] = useState<
+    Set<string>
+  >(new Set())
   const [rsvpLists, setRsvpLists] = useState<Record<string, Attendee[]>>({})
   const [rsvpListErrors, setRsvpListErrors] = useState<Record<string, string>>({})
   const [loadingRsvpEventId, setLoadingRsvpEventId] = useState("")
@@ -356,6 +361,15 @@ function EventList({ calendar = false }: { calendar?: boolean }) {
     detail?: string
   } | null>(null)
   const [isCheckingIn, setIsCheckingIn] = useState(false)
+
+  function toggleDescription(eventId: string) {
+    setExpandedDescriptions((current) => {
+      const next = new Set(current)
+      if (next.has(eventId)) next.delete(eventId)
+      else next.add(eventId)
+      return next
+    })
+  }
 
   async function loadEvents() {
     setIsLoading(true)
@@ -388,9 +402,15 @@ function EventList({ calendar = false }: { calendar?: boolean }) {
           .eq("id", authenticatedUserId)
           .maybeSingle()
         if (memberError) throw memberError
-        if (member && (member.role === "admin" || member.role === "member")) {
+        if (
+          member &&
+          (member.role === "admin" ||
+            member.role === "super_account" ||
+            member.role === "member")
+        ) {
           currentMemberId = member.id
-          currentIsAdmin = member.role === "admin"
+          currentIsAdmin =
+            member.role === "admin" || member.role === "super_account"
         }
       }
       setMemberId(currentMemberId)
@@ -850,7 +870,7 @@ function EventList({ calendar = false }: { calendar?: boolean }) {
                       {formatDate(event.start_time)}
                     </span>
                   </div>
-                  <CardContent className="py-5 md:py-6">
+                  <CardContent className="min-w-0 py-5 md:py-6">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary">{event.event_type}</Badge>
                       <Badge
@@ -866,9 +886,31 @@ function EventList({ calendar = false }: { calendar?: boolean }) {
                     </div>
                     <h3 className="mt-3 text-lg font-semibold">{event.title}</h3>
                     {event.description && (
-                      <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
-                        {event.description}
-                      </p>
+                      <div className="mt-1">
+                        <p className="whitespace-pre-wrap break-all text-sm leading-6 text-muted-foreground">
+                          {event.description.length > descriptionPreviewLength &&
+                          !expandedDescriptions.has(event.id)
+                            ? `${event.description
+                                .slice(0, descriptionPreviewLength)
+                                .trimEnd()}…`
+                            : event.description}
+                          {event.description.length >
+                            descriptionPreviewLength && (
+                            <Button
+                              type="button"
+                              variant="link"
+                              size="sm"
+                              className="ml-1 inline h-auto p-0 align-baseline font-semibold"
+                              aria-expanded={expandedDescriptions.has(event.id)}
+                              onClick={() => toggleDescription(event.id)}
+                            >
+                              {expandedDescriptions.has(event.id)
+                                ? "Read less"
+                                : "Read more"}
+                            </Button>
+                          )}
+                        </p>
+                      </div>
                     )}
                     <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground">
                       <span className="inline-flex items-center gap-1.5">

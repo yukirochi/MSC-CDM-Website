@@ -54,6 +54,63 @@ function getEventId(value: unknown): string {
   return value
 }
 
+function getRsvpId(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value
+    )
+  ) {
+    throw new RequestError("The RSVP ID is invalid.", 400)
+  }
+  return value
+}
+
+async function cancelMemberRsvp(
+  body: RequestBody,
+  request: VercelRequest,
+  client: SupabaseClient
+) {
+  const rsvpId = getRsvpId(body.rsvpId)
+  const authorization = request.headers.authorization
+  const accessToken =
+    typeof authorization === "string" && authorization.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length).trim()
+      : ""
+  if (!accessToken) {
+    throw new RequestError("Sign in to cancel your RSVP.", 401)
+  }
+
+  const { data: authData, error: authError } =
+    await client.auth.getUser(accessToken)
+  if (authError || !authData.user) {
+    throw new RequestError("Your session is invalid. Please sign in again.", 401)
+  }
+
+  const { data: rsvp, error } = await client
+    .from("event_rsvps")
+    .update({ rsvp_status: "cancelled" })
+    .eq("id", rsvpId)
+    .eq("member_id", authData.user.id)
+    .eq("checked_in", false)
+    .neq("rsvp_status", "cancelled")
+    .select("id")
+    .maybeSingle()
+  if (error) {
+    throw new RequestError(
+      `Could not cancel your RSVP: ${error.message}`,
+      502
+    )
+  }
+  if (!rsvp) {
+    throw new RequestError(
+      "This RSVP could not be cancelled because it is already cancelled, checked in, or does not belong to you.",
+      409
+    )
+  }
+  return { cancelled: true }
+}
+
 async function createGuestRsvp(body: RequestBody, client: SupabaseClient) {
   const eventId = getEventId(body.eventId)
   const name = getRequiredText(body, "name", 200)
@@ -218,7 +275,9 @@ export default async function handler(
     const action = getRequiredText(body, "action", 40)
     const { client } = getAdminSupabaseConfiguration()
     const result =
-      action === "guest-rsvp"
+      action === "cancel-member-rsvp"
+        ? await cancelMemberRsvp(body, request, client)
+        : action === "guest-rsvp"
         ? await createGuestRsvp(body, client)
         : action === "list-event-counts"
           ? await listEventCounts(client)

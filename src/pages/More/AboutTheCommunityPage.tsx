@@ -10,18 +10,18 @@ import { PageShell } from "@/pages/PageShell"
 
 const values = [
   {
-    title: "Learn together",
-    description: "Make it easier for every student to explore new skills and share knowledge.",
+    title: "Build & Learn",
+    description: "Provide practical, hands-on opportunities to develop technical skills through projects, initiatives, and collaborative learning.",
     icon: BookOpen,
   },
   {
-    title: "Make things that matter",
-    description: "Turn curiosity into thoughtful projects with a positive impact.",
+    title: "Industry & Leadership",
+    description: "Offer industry exposure and relevant tools while giving members real opportunities to initiate, organize, and run programs.",
     icon: Lightbulb,
   },
   {
-    title: "Make space for everyone",
-    description: "Welcome different backgrounds, ideas, and levels of experience.",
+    title: "Mentorship & Inclusion",
+    description: "Foster mutual support where newcomers and experts learn together, upholding equal opportunity and respect for every CdM student.",
     icon: UsersRound,
   },
 ]
@@ -30,31 +30,26 @@ function AboutTheCommunityPage() {
   return (
     <PageShell
       eyebrow="About"
-      title="A community built around curiosity"
-      description="Microsoft Student Community CDM brings students together to learn, create, and help each other grow."
+      title="About Microsoft Student Community – CdM"
+      description="A practical, welcoming space for Colegio de Montalban students to explore, build, and grow in technology."
       icon={Info}
     >
       <div className="grid gap-8 lg:grid-cols-[1.1fr_0.9fr]">
         <div>
           <h2 className="mb-5 text-xl font-semibold tracking-tight">
-            A student community, shaped by students
+            Our Vision
           </h2>
           <p className="max-w-2xl leading-7 text-muted-foreground">
-            Microsoft Student Community CDM is a place for students to explore
-            technology, exchange ideas, and work on projects together. We bring
-            people together through practical events and a shared belief that
-            learning is better when it is collaborative.
+            More than a club—MSC-CdM is a training ground for the next generation of developers, innovators, and technology leaders. We aim to equip students with relevant skills, industry exposure, and access to tools that prepare them for a fast-changing digital world, all in an environment guided by fairness and respect.
           </p>
           <p className="mt-4 max-w-2xl leading-7 text-muted-foreground">
-            This page uses sample content. The community’s actual programs,
-            partnerships, and membership details can be added when they are ready.
           </p>
         </div>
         <Card className="border-blue-100 bg-blue-50/60 shadow-none">
           <CardHeader>
-            <Badge variant="secondary" className="w-fit">Our purpose</Badge>
+            <Badge variant="secondary" className="w-fit">Our mission</Badge>
             <CardTitle className="text-2xl leading-8">
-              Create a space where students can learn by building together.
+              Give every Colegio de Montalban student a practical, hands-on space to build technical skills, collaborate on ideas, and lead initiatives regardless of background or experience.
             </CardTitle>
           </CardHeader>
         </Card>
